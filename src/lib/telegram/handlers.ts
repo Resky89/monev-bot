@@ -278,6 +278,7 @@ async function handleLoginCredentialsExecution(params: {
     await deps.sessionStore.saveSession({
       oauthStateCookie: result.oauthStateCookie,
       cookieJar: result.cookieJar,
+      sessionStatus: "EXPIRED",
     });
     await deps.stateStore.updateState(stateId, {
       step: "AWAITING_BROWSER_CALLBACK",
@@ -287,17 +288,14 @@ async function handleLoginCredentialsExecution(params: {
     await sendTelegramMessage(
       chatId,
       [
-        "⚠️ <b>Verifikasi Browser Diperlukan</b>",
-        escapeTelegramHtml(result.reason),
+        "⚠️ <b>IP Server Vercel Ditantang Cloudflare</b>",
+        "Login awal ke <code>account.kemnaker.go.id</code> tidak bisa dilakukan langsung dari server cloud.",
         "",
-        "1. Tekan tombol <b>Login Resmi SIAPkerja</b> di bawah.",
-        "2. Setelah login berhasil, salin URL halaman callback (atau cURL) lalu kirim ke chat ini.",
+        "<b>Solusi tanpa copy-paste di HP:</b>",
+        "• Begitu laptop Anda menyala, worker otomatis (<code>MonevBot-AntigravitySync</code>) akan langsung memulihkan sesi dari IP laptop Anda dan mengirim notifikasi ke sini.",
+        "• Atau jalankan 1x di laptop: <code>npm.cmd run sync:session</code>.",
       ].join("\n"),
-      {
-        inline_keyboard: [
-          [{ text: "🔐 Login Resmi SIAPkerja", url: result.authorizeUrl }],
-        ],
-      },
+      undefined,
       deps.transport,
     );
     return;
@@ -336,7 +334,58 @@ export async function handleTelegramMessage(
       return;
     }
 
+    if (cmd === "/refresh") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      try {
+        await deps.monevClient.refreshSession();
+        const home = await safeGetHomeStatus(deps);
+        await sendTelegramMessage(
+          msg.chatId,
+          [
+            "✅ <b>Token MagangHub Berhasil Diperbarui!</b>",
+            "• <code>access_token</code>: segar (6 jam)",
+            "• <code>monev_refresh_token</code>: diperpanjang rolling (+30 hari)",
+            home
+              ? `• Status hari ini (${home.date}): <b>${home.has_attendance ? "Sudah Absen" : "Belum Absen"}</b>`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          undefined,
+          deps.transport,
+        );
+      } catch (err) {
+        await sendTelegramMessage(
+          msg.chatId,
+          `⚠️ Refresh token gagal: ${escapeTelegramHtml(err instanceof Error ? err.message : "sesi habis")}\nBot akan otomatis memulihkan sesi saat laptop menyala (atau jalankan <code>npm.cmd run sync:session</code>).`,
+          undefined,
+          deps.transport,
+        );
+      }
+      return;
+    }
+
     if (cmd === "/login" || cmd === "/sesi") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      // Coba refresh token dulu langsung di Vercel (jalan 100% dari HP walau laptop mati!)
+      if (!argStr) {
+        try {
+          const current = await deps.sessionStore.getSession();
+          if (current.refreshToken) {
+            await deps.monevClient.refreshSession();
+            await sendTelegramMessage(
+              msg.chatId,
+              "✅ <b>Sesi Anda Masih Aktif &amp; Baru Saja Diperpanjang (+30 Hari)!</b>\nTidak perlu login ulang.",
+              undefined,
+              deps.transport,
+            );
+            return;
+          }
+        } catch {
+          // Lanjut ke alur login otomatis jika refresh token memang sudah hangus
+        }
+      }
+
       const envUser =
         process.env.MONEV_EMAIL?.trim() || process.env.MONEV_USERNAME?.trim();
       const envPass = process.env.MONEV_PASSWORD?.trim();
@@ -369,7 +418,6 @@ export async function handleTelegramMessage(
         [
           "<b>Login Otomatis SIAPkerja / MagangHub</b>",
           "Silakan kirim <b>Email atau No. HP</b> akun SIAPkerja Anda.",
-          "<i>(Atau Anda bisa langsung tempel URL callback / Copy as cURL di sini).</i>",
         ].join("\n"),
         undefined,
         deps.transport,
@@ -408,7 +456,11 @@ export async function handleTelegramMessage(
           `Sesi Bot: <b>${session.sessionStatus}</b>`,
           `Mode Dry-Run: <b>${deps.monevClient.isDryRun ? "AKTIF (Aman)" : "LIVE"}</b>`,
         ].join("\n"),
-        undefined,
+        {
+          inline_keyboard: [
+            [{ text: "🔄 Refresh Token Sekarang", callback_data: "refreshtok" }],
+          ],
+        },
         deps.transport,
       );
       return;
@@ -818,6 +870,33 @@ export async function handleTelegramCallback(
 ): Promise<void> {
   const parts = cb.data.split(":");
   const action = parts[0];
+
+  // 0. Refresh token langsung dari tombol /status di HP
+  if (action === "refreshtok") {
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      "Memperbarui token...",
+      false,
+      deps.transport,
+    );
+    try {
+      await deps.monevClient.refreshSession();
+      await sendTelegramMessage(
+        cb.chatId,
+        "✅ <b>Token berhasil diperbarui!</b> Masa aktif rolling diperpanjang +30 hari.",
+        undefined,
+        deps.transport,
+      );
+    } catch (err) {
+      await sendTelegramMessage(
+        cb.chatId,
+        `⚠️ Refresh token gagal: ${escapeTelegramHtml(err instanceof Error ? err.message : "sesi habis")}`,
+        undefined,
+        deps.transport,
+      );
+    }
+    return;
+  }
 
   // 1. Toggle aktif/nonaktif repo
   if (action === "repotog" && parts[1]) {

@@ -18,8 +18,9 @@ export const MONEV_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "commits", description: "Lihat commit hari ini di semua branch & repo" },
   { command: "chats", description: "Lihat & pilih riwayat percakapan Antigravity hari ini" },
   { command: "status", description: "Cek status absen hari ini & sesi MagangHub" },
+  { command: "refresh", description: "Perbarui access & refresh token langsung dari HP" },
   { command: "repo", description: "Lihat, tambah, aktif/nonaktif, atau hapus repo" },
-  { command: "login", description: "Login / perbarui sesi otomatis ke MagangHub" },
+  { command: "login", description: "Login / pulihkan sesi otomatis ke MagangHub" },
   { command: "izin", description: "Buat laporan Tidak Hadir Dengan Keterangan" },
   { command: "help", description: "Panduan penggunaan bot" },
 ];

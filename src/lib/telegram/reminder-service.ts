@@ -79,6 +79,10 @@ export async function runAttendanceReminder(
       : await getSupabaseLocalSubmitted(parts.dateStr);
 
   if (locallySubmitted) {
+    // Proactive keep-alive: meski sudah absen, perpanjang rolling refresh token diam-diam jika perlu
+    if (!deps.monevClient) {
+      await monevClient.refreshSession().catch(() => {});
+    }
     return {
       action: "SKIPPED",
       reason: "Sudah kirim absensi hari ini melalui bot (attendance_logs).",

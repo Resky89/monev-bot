@@ -14,6 +14,9 @@ import os from "node:os";
 import path from "node:path";
 import { parseAntigravityTranscriptLines } from "@/domain/antigravity-transcript-parser";
 import { getJakartaDateParts } from "@/domain/jakarta-time";
+import { performAutomatedMonevLogin } from "@/lib/monev/oauth-login";
+import { SupabaseMonevSessionStore } from "@/lib/monev/session-repo";
+import { sendTelegramMessage } from "@/lib/telegram/client";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -66,6 +69,71 @@ function readRealConversationTitle(
     return match[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\").trim();
   } catch {
     return null;
+  }
+}
+
+async function autoRecoverMonevSessionIfNeeded(
+  vercelUrl: string,
+  apiSecret: string,
+): Promise<void> {
+  const email =
+    process.env.MONEV_EMAIL?.trim() || process.env.MONEV_USERNAME?.trim();
+  const password = process.env.MONEV_PASSWORD?.trim();
+  if (!email || !password) return;
+
+  try {
+    const statusRes = await fetch(`${vercelUrl}/api/monev/status`, {
+      headers: { Authorization: `Bearer ${apiSecret}` },
+    });
+    if (statusRes.ok) return; // Sesi masih sehat
+
+    if (statusRes.status !== 401) return;
+    console.log("[auto-relogin] Sesi Monev kedaluwarsa, memulihkan dari IP lokal...");
+
+    const login = await performAutomatedMonevLogin({
+      username: email,
+      password,
+      config: {
+        apiBaseUrl:
+          process.env.MONEV_API_BASE_URL?.trim() ||
+          "https://monev-api.maganghub.kemnaker.go.id/api/v1",
+        appOrigin:
+          process.env.MONEV_APP_ORIGIN?.trim() ||
+          "https://monev.maganghub.kemnaker.go.id",
+        ssoOrigin: "https://account.kemnaker.go.id",
+      },
+    });
+
+    if (login.status !== "SUCCESS") return;
+
+    const store = new SupabaseMonevSessionStore();
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    await store.saveSession({
+      accessToken: login.accessToken,
+      refreshToken: login.refreshToken,
+      cookieJar: login.cookieJar,
+      frontendBuildId: login.frontendBuildId,
+      credentials: { username: email, password },
+      accessTokenUpdatedAt: new Date().toISOString(),
+      refreshTokenExpiresAt: new Date(Date.now() + thirtyDaysMs).toISOString(),
+      sessionStatus: "ACTIVE",
+    });
+
+    const chatIds = (process.env.TELEGRAM_CHAT_ID ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    await Promise.allSettled(
+      chatIds.map((id) =>
+        sendTelegramMessage(
+          id,
+          "✅ <b>Sesi MagangHub Otomatis Dipulihkan!</b>\nWorker laptop berhasil login ulang dan memperbarui token untuk 30 hari ke depan.",
+        ),
+      ),
+    );
+    console.log("✅ [auto-relogin] Sesi MagangHub berhasil dipulihkan.");
+  } catch {
+    // Abaikan agar tidak mengganggu sync percakapan
   }
 }
 
@@ -148,6 +216,15 @@ async function main() {
   }
 
   if (notesToSync.length === 0) {
+    if (!isDryRun) {
+      const vercelUrl =
+        process.env.VERCEL_APP_URL?.trim().replace(/\/$/, "") ||
+        "https://monev-magang-bot.vercel.app";
+      const apiSecret = process.env.API_SECRET_KEY?.trim();
+      if (apiSecret) {
+        await autoRecoverMonevSessionIfNeeded(vercelUrl, apiSecret);
+      }
+    }
     console.log(
       `[antigravity-sync] Tidak ada pembaruan percakapan untuk tanggal ${targetDateStr}.`,
     );
@@ -207,6 +284,7 @@ async function main() {
   console.log(
     `✅ [antigravity-sync] Berhasil menyinkronkan ${json.syncedCount} percakapan (${targetDateStr}) ke ${vercelUrl}`,
   );
+  await autoRecoverMonevSessionIfNeeded(vercelUrl, apiSecret);
 }
 
 main().catch((err) => {
