@@ -115,20 +115,21 @@ export function formatAbsenLauncherMessage(params: {
     ? "\n<i>Mode Keamanan: DRY-RUN AKTIF (tidak akan mengirim absen asli).</i>"
     : "";
 
-  const activeNotes = (params.antigravityNotes ?? []).filter(
-    (n) => !n.isExcluded,
-  );
+  const allNotes = params.antigravityNotes ?? [];
+  const activeNotes = allNotes.filter((n) => !n.isExcluded);
   const antigravitySection =
     activeNotes.length > 0
       ? [
           "",
-          `<b>Aktivitas Antigravity Tersinkron (${activeNotes.length} sesi):</b>`,
+          `<b>Memory Conversation Aktif (${activeNotes.length}/${allNotes.length}):</b>`,
           ...activeNotes.map(
             (n) =>
-              `  • <code>${escapeTelegramHtml(n.projectTag)}</code> — ${escapeTelegramHtml(n.title.slice(0, 70))} (${n.turnCount} turn)`,
+              `  ☑️ <b>${escapeTelegramHtml(n.title)}</b> · 📁 <code>${escapeTelegramHtml(n.projectTag)}</code> (${n.turnCount} chat)`,
           ),
         ].join("\n")
-      : "";
+      : allNotes.length > 0
+        ? `\n<i>Memory Conversation: 0/${allNotes.length} dipilih (klik tombol di bawah untuk memilih).</i>`
+        : "";
 
   const text = [
     `<b>Absensi MagangHub — ${escapeTelegramHtml(formatIndonesianDate(params.dateStr))}</b>`,
@@ -142,30 +143,39 @@ export function formatAbsenLauncherMessage(params: {
     .filter((s) => s !== "")
     .join("\n");
 
+  const keyboard = [
+    [
+      {
+        text: "1. Auto dari Commit",
+        callback_data: `mode:COMMIT_ONLY:${params.dateStr}`,
+      },
+    ],
+    [
+      {
+        text: "2. Commit + Kegiatan Lain",
+        callback_data: `mode:COMMIT_PLUS_EXTRA:${params.dateStr}`,
+      },
+    ],
+    [
+      {
+        text: "3. Kegiatan Tanpa Commit",
+        callback_data: `mode:MANUAL_ONLY:${params.dateStr}`,
+      },
+    ],
+  ];
+
+  if (allNotes.length > 0) {
+    keyboard.push([
+      {
+        text: `💬 Pilih Conversation (${activeNotes.length}/${allNotes.length} aktif)`,
+        callback_data: `chatpick:${params.dateStr}`,
+      },
+    ]);
+  }
+
   return {
     text,
-    replyMarkup: {
-      inline_keyboard: [
-        [
-          {
-            text: "1. Auto dari Commit",
-            callback_data: `mode:COMMIT_ONLY:${params.dateStr}`,
-          },
-        ],
-        [
-          {
-            text: "2. Commit + Kegiatan Lain",
-            callback_data: `mode:COMMIT_PLUS_EXTRA:${params.dateStr}`,
-          },
-        ],
-        [
-          {
-            text: "3. Kegiatan Tanpa Commit",
-            callback_data: `mode:MANUAL_ONLY:${params.dateStr}`,
-          },
-        ],
-      ],
-    },
+    replyMarkup: { inline_keyboard: keyboard },
   };
 }
 
@@ -266,33 +276,43 @@ export function formatRepoListMessage(repos: TrackedRepo[]): {
 export function formatAntigravityChatsMessage(
   dateStr: string,
   notes: AntigravityDailyNote[],
+  showBackToAbsen = false,
 ): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   if (notes.length === 0) {
     return {
       text: [
-        `<b>Riwayat Antigravity (${escapeTelegramHtml(formatIndonesianDate(dateStr))})</b>`,
+        `<b>Conversations Hari Ini (${escapeTelegramHtml(formatIndonesianDate(dateStr))})</b>`,
         "",
-        "Belum ada percakapan yang tersinkron untuk hari ini.",
+        "Belum ada percakapan Antigravity yang tersinkron untuk hari ini.",
         "<i>Jalankan <code>npm run antigravity:sync</code> di laptop atau tunggu auto-sync 30 menit.</i>",
       ].join("\n"),
       replyMarkup: { inline_keyboard: [] },
     };
   }
 
+  const activeCount = notes.filter((n) => !n.isExcluded).length;
   const lines = [
-    `<b>Riwayat Antigravity (${escapeTelegramHtml(formatIndonesianDate(dateStr))})</b>`,
-    "Percakapan berstatus 🟢 akan otomatis disertakan pada Mode 2 &amp; Mode 3.",
+    `<b>Pilih Memory Conversation (${escapeTelegramHtml(formatIndonesianDate(dateStr))})</b>`,
+    `Terpilih: <b>${activeCount}/${notes.length}</b> — klik tombol di bawah untuk mencentang percakapan yang ingin dijadikan memori AI hari ini:`,
     "",
     ...notes.map(
-      (n, idx) =>
-        `${idx + 1}. ${n.isExcluded ? "⚪" : "🟢"} <b>${escapeTelegramHtml(n.projectTag)}</b> (${n.turnCount} turn)\n   <i>${escapeTelegramHtml(n.title.slice(0, 80))}</i>`,
+      (n) =>
+        `${n.isExcluded ? "⬜" : "☑️"} <b>${escapeTelegramHtml(n.title)}</b>\n   📁 <code>${escapeTelegramHtml(n.projectTag)}</code> · ${n.turnCount} chat hari ini`,
     ),
   ];
 
+  const backFlag = showBackToAbsen ? "1" : "0";
   const buttons = notes.map((n) => [
     {
-      text: `${n.isExcluded ? "Sertakan" : "Kecualikan"}: ${n.projectTag} (${n.title.slice(0, 22)})`,
-      callback_data: `chattog:${n.id}:${dateStr}`,
+      text: `${n.isExcluded ? "⬜" : "☑️"} ${n.title.slice(0, 32)} · ${n.projectTag}`,
+      callback_data: `chattog:${n.id}:${dateStr}:${backFlag}`,
+    },
+  ]);
+
+  buttons.push([
+    {
+      text: showBackToAbsen ? "⬅️ Kembali ke Menu /absen" : "📝 Lanjut ke Menu /absen",
+      callback_data: `absenback:${dateStr}`,
     },
   ]);
 

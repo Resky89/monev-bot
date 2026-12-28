@@ -851,10 +851,68 @@ export async function handleTelegramCallback(
     return;
   }
 
+  // 1a. Buka pemilih conversation dari menu /absen
+  if (action === "chatpick" && parts[1]) {
+    const dateStr = parts[1] || getJakartaDateParts().dateStr;
+    const notes = await safeListAntigravityNotes(deps, dateStr);
+    const { text, replyMarkup } = formatAntigravityChatsMessage(
+      dateStr,
+      notes,
+      true,
+    );
+    await answerTelegramCallback(cb.callbackQueryId, undefined, false, deps.transport);
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
+  // 1a2. Kembali ke menu /absen setelah memilih conversation
+  if (action === "absenback" && parts[1]) {
+    const dateStr = parts[1] || getJakartaDateParts().dateStr;
+    await answerTelegramCallback(cb.callbackQueryId, undefined, false, deps.transport);
+    const homeStatus = await safeGetHomeStatus(deps);
+    if (await isAlreadyAttendedToday(deps, dateStr, homeStatus)) {
+      await editTelegramMessage(
+        cb.chatId,
+        cb.messageId,
+        formatAlreadyAttendedMessage(dateStr),
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+    const [repos, antigravityNotes] = await Promise.all([
+      deps.listRepos(),
+      safeListAntigravityNotes(deps, dateStr),
+    ]);
+    const groups = await deps.fetchCommits(repos, dateStr);
+    const { text, replyMarkup } = formatAbsenLauncherMessage({
+      homeStatus,
+      dateStr,
+      groups,
+      antigravityNotes,
+      dryRun: deps.monevClient.isDryRun,
+    });
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
   // 1b. Toggle sertakan/kecualikan percakapan Antigravity
   if (action === "chattog" && parts[1]) {
     const noteId = parts[1];
     const dateStr = parts[2] || getJakartaDateParts().dateStr;
+    const showBack = parts[3] === "1";
     const notes = await safeListAntigravityNotes(deps, dateStr);
     const target = notes.find((n) => n.id === noteId);
     if (!target || !deps.toggleAntigravityNote) {
@@ -872,10 +930,11 @@ export async function handleTelegramCallback(
     const { text, replyMarkup } = formatAntigravityChatsMessage(
       dateStr,
       updatedNotes,
+      showBack,
     );
     await answerTelegramCallback(
       cb.callbackQueryId,
-      target.isExcluded ? "Disertakan ke absensi" : "Dikecualikan dari absensi",
+      target.isExcluded ? "☑️ Disertakan sebagai memori AI" : "⬜ Dikecualikan",
       false,
       deps.transport,
     );

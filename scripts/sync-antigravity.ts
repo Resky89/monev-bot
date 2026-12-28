@@ -49,6 +49,26 @@ function hashPayload(obj: unknown): string {
   return createHash("sha256").update(JSON.stringify(obj)).digest("hex");
 }
 
+function readRealConversationTitle(
+  antigravityRoot: string,
+  conversationId: string,
+): string | null {
+  try {
+    const pbtxtPath = path.join(
+      antigravityRoot,
+      "annotations",
+      `${conversationId}.pbtxt`,
+    );
+    if (!fs.existsSync(pbtxtPath)) return null;
+    const raw = fs.readFileSync(pbtxtPath, "utf8");
+    const match = raw.match(/title:"((?:[^"\\]|\\.)+)"/);
+    if (!match?.[1]) return null;
+    return match[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\").trim();
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const isDryRun = process.argv.includes("--dry-run");
   const forceAll = process.argv.includes("--force");
@@ -58,6 +78,7 @@ async function main() {
   const brainDir =
     process.env.ANTIGRAVITY_BRAIN_DIR?.trim() ||
     path.join(os.homedir(), ".gemini", "antigravity", "brain");
+  const antigravityRoot = path.resolve(brainDir, "..");
 
   if (!fs.existsSync(brainDir)) {
     console.error(`Direktori Antigravity brain tidak ditemukan: ${brainDir}`);
@@ -106,6 +127,11 @@ async function main() {
       targetDateStr,
     });
     if (!summary) continue;
+
+    const realTitle = readRealConversationTitle(antigravityRoot, entry.name);
+    if (realTitle) {
+      summary.title = realTitle;
+    }
 
     const payloadHash = hashPayload(summary);
     const cursorKey = `${targetDateStr}:${entry.name}`;
