@@ -39,6 +39,7 @@ export interface RepoDailyCommitGroup {
   repoAlias: string;
   branchesTouched: string[];
   commits: CommitItem[];
+  error?: string;
 }
 
 export interface GeneratedLogbookDraft {

@@ -52,7 +52,10 @@ export function formatCommitsSummary(
   ];
 
   const withCommits = groups.filter((g) => g.commits.length > 0);
-  const withoutCommits = groups.filter((g) => g.commits.length === 0);
+  const failedRepos = groups.filter((g) => Boolean(g.error));
+  const withoutCommits = groups.filter(
+    (g) => g.commits.length === 0 && !g.error,
+  );
 
   if (withCommits.length === 0) {
     lines.push("Belum ada commit yang terdeteksi hari ini di seluruh branch repo aktif.");
@@ -79,6 +82,12 @@ export function formatCommitsSummary(
   if (withoutCommits.length > 0) {
     lines.push(
       `<i>Repo tanpa commit hari ini: ${escapeTelegramHtml(withoutCommits.map((g) => g.repoAlias).join(", "))}</i>`,
+    );
+  }
+
+  if (failedRepos.length > 0) {
+    lines.push(
+      `<i>⚠️ Tidak dapat diakses (cek izin/hapus via /repo): ${escapeTelegramHtml(failedRepos.map((g) => g.repoAlias).join(", "))}</i>`,
     );
   }
 

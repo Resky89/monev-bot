@@ -318,15 +318,25 @@ export async function fetchTodayCommitsAcrossRepos(params: {
   const dateStr = params.dateStr ?? getJakartaDateParts().dateStr;
   const activeRepos = params.repos.filter((r) => r.isActive);
 
-  const groups = await mapWithConcurrency(activeRepos, 3, (repo) =>
-    fetchDailyCommitsForRepo({
-      repo,
-      dateStr,
-      token: params.token,
-      authorFilter: params.authorFilter,
-      fetchImpl: params.fetchImpl,
-    }),
-  );
+  const groups = await mapWithConcurrency(activeRepos, 3, async (repo) => {
+    try {
+      return await fetchDailyCommitsForRepo({
+        repo,
+        dateStr,
+        token: params.token,
+        authorFilter: params.authorFilter,
+        fetchImpl: params.fetchImpl,
+      });
+    } catch (err) {
+      return {
+        repoFullName: repo.fullName,
+        repoAlias: repo.alias,
+        branchesTouched: [],
+        commits: [],
+        error: err instanceof Error ? err.message : "Gagal membaca repo",
+      };
+    }
+  });
 
   const totalCommits = groups.reduce((sum, g) => sum + g.commits.length, 0);
   return { dateStr, groups, totalCommits };

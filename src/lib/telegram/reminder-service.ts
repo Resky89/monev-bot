@@ -132,11 +132,18 @@ export async function runAttendanceReminder(
       groups,
     });
 
-    await Promise.all(
+    const results = await Promise.allSettled(
       chatIds.map((id) =>
         sendTelegramMessage(id, text, replyMarkup, transport),
       ),
     );
+    const anySuccess = results.some((r) => r.status === "fulfilled");
+    if (!anySuccess) {
+      const firstErr = results.find(
+        (r): r is PromiseRejectedResult => r.status === "rejected",
+      );
+      throw firstErr?.reason ?? new Error("Gagal mengirim reminder ke semua Chat ID.");
+    }
 
     if (deps.markReminded) {
       await deps.markReminded(home.date);
