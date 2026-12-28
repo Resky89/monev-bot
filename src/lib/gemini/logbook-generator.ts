@@ -48,7 +48,8 @@ function buildSystemInstruction(): string {
     "3. Hindari frasa klise AI seperti 'Secara keseluruhan', 'Hal ini memberikan wawasan mendalam', 'Dengan demikian', 'Selain itu, saya juga berhasil mengimplementasikan secara komprehensif'.",
     "4. Gunakan sudut pandang orang pertama ('Hari ini saya...', 'Dari pengerjaan hari ini saya belajar...', 'Sempat ada sedikit kendala waktu...').",
     "5. Jika kendala tidak ada yang berat, ceritakan secara natural penyesuaian teknis atau pengecekan ulang yang perlu ketelitian ekstra (tetap >= 140 karakter).",
-    "6. URUTAN KRONOLOGIS WAJIB: Ceritakan urutan pekerjaan pada activity_log secara berurutan dari commit paling awal hingga paling akhir sesuai jam/waktu commit (kronologis), jangan dibalik atau diacak.",
+    "6. URUTAN KRONOLOGIS WAJIB: Ceritakan urutan pekerjaan pada activity_log secara berurutan dari commit paling awal hingga paling akhir sesuai jam/waktu commit, jangan dibalik atau diacak.",
+    "7. LARANGAN KATA WAKTU SPESIFIK: DILARANG menggunakan kata keterangan waktu seperti 'pagi ini', 'siang ini', 'sore ini', 'malam ini', 'tadi pagi', 'tadi siang', 'tadi sore', atau jam spesifik. Gunakan HANYA kata 'Hari ini' serta kata sambung urutan seperti 'lalu', 'kemudian', atau 'setelah itu'.",
   ].join("\n");
 }
 
