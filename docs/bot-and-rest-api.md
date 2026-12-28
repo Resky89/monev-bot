@@ -1,43 +1,87 @@
-# Panduan Telegram Bot & REST API Internal
+# Panduan Lengkap Perintah Telegram Bot & REST API
 
 ## 1. Daftar Perintah Telegram Bot
 
-| Command | Fungsi |
-| :--- | :--- |
-| `/absen` | Mengecek status absen hari ini di MagangHub + ringkasan commit seluruh branch per repo, lalu menampilkan **3 pilihan mode absensi**. |
-| `/commits` | Menampilkan daftar commit hari ini milik Anda di seluruh branch untuk semua repo aktif. |
-| `/status` | Mengecek status kehadiran hari ini (`has_attendance`), hari libur, status sesi bot, dan mode `DRY-RUN`. |
-| `/repo` | Menampilkan daftar repo + tombol aktif/nonaktif. Mendukung `/repo tambah owner/nama [alias]` dan `/repo hapus alias`. |
-| `/login` | Login akun SIAPkerja langsung dari Telegram (atau via env `MONEV_EMAIL` & `MONEV_PASSWORD`), dengan penghapusan pesan password otomatis. |
-| `/izin` | Membuat laporan `ON_LEAVE` (minimal 100 karakter) dengan preview sebelum kirim. |
-| `/help` | Menampilkan panduan singkat bot. |
+Bot hanya merespons Chat ID yang terdaftar di `TELEGRAM_CHAT_ID` (mendukung multi-akun dipisah koma, mis. `111111111,222222222`).
 
-### Alur Preview Sebelum Submit
-Setiap mode absensi selalu menampilkan preview 3 kolom beserta jumlah karakter dan tombol:
-- **Kirim ke MagangHub** *(atau **Simulasi Kirim (Dry-Run)** bila `MONEV_DRY_RUN=true`)*
-- **Revisi via Chat** *(ketik instruksi revisi, AI langsung memperbarui draf)*
-- **Generate Ulang**
-- **Format Tap-to-Copy** *(mengubah tiap kolom ke blok `<code>` agar sekali sentuh langsung tersalin)*
-- **Batal**
+### `/start` dan `/help`
+- Mendaftarkan menu perintah bot (`setMyCommands`) dan menampilkan ringkasan singkat seluruh perintah serta 3 mode absensi.
+
+### `/login` (atau `/sesi`)
+- Menghubungkan bot ke akun SIAPkerja / MagangHub Anda:
+  - Jika `MONEV_EMAIL` & `MONEV_PASSWORD` terisi di env, bot langsung mencoba login OAuth2 otomatis.
+  - Jika kosong, bot meminta Email/No. HP dan Password lewat chat lalu **langsung menghapus pesan password Anda** (`deleteMessage`).
+  - Jika IP Vercel ditantang Cloudflare, jalankan 1x `npm.cmd run sync:session` dari laptop lokal agar sesi independen bot langsung tersimpan terenkripsi di Supabase (lalu diperpanjang otomatis tiap refresh).
+
+### `/status`
+- Mengecek status live dari server MagangHub (`GET /api/v1/users/me/home` & profil):
+  - Tanggal server hari ini & status kehadiran (**Belum Absen**, **Sudah Absen**, atau **Hari Libur**).
+  - Nama peserta, instansi magang, status sesi (`ACTIVE`/`EXPIRED`), dan status mode `DRY-RUN`/`LIVE`.
+
+### `/commits`
+- Memindai **seluruh branch** pada semua repository aktif di `tracked_repos` untuk tanggal hari ini (`Asia/Jakarta`), menampilkan:
+  - Nama repo & daftar branch yang disentuh.
+  - Daftar commit khusus milik author Anda (`GITHUB_AUTHOR_LOGINS` / `GITHUB_AUTHOR_EMAILS`) beserta jam WIB dan pesan commit.
+  - Peringatan ringan jika ada repo yang gagal diakses (tanpa menjatuhkan repo lainnya).
+
+### `/chats`
+- Menampilkan daftar **Conversations Antigravity hari ini** (judul asli + folder proyek + jumlah chat hari ini) dengan tombol checklist **`☑️` / `⬜`**:
+  - Percakapan bertanda **`☑️`** akan otomatis disertakan sebagai memori AI pada Mode 2 & Mode 3.
+  - Percakapan bertanda **`⬜`** dikecualikan (proyek yang terdaftar di `ANTIGRAVITY_EXCLUDE_PROJECTS` otomatis berstatus `⬜` saat sync pertama).
+  - Tersedia tombol shortcut **`📝 Lanjut ke Menu /absen`**.
+
+### `/repo`
+Mengelola daftar repository GitHub yang dipantau bot:
+- `/repo` — Menampilkan seluruh repo beserta tombol inline **Aktifkan / Nonaktifkan**.
+- `/repo tambah <owner/nama-repo> [alias]` — Menambahkan repo baru (menerima format `owner/nama` maupun URL penuh `https://github.com/owner/nama.git`) setelah diverifikasi aksesnya ke GitHub API.
+- `/repo hapus <alias>` — Menghapus repo dari daftar pantauan.
+
+### `/absen`
+Alur utama pengisian kehadiran harian:
+1. Bot mengecek terlebih dahulu apakah Anda sudah absen hari ini (`has_attendance` di MagangHub & `attendance_logs` lokal). **Jika sudah absen, perintah langsung diblokir.**
+2. Menampilkan ringkasan **Commit Hari Ini**, **Memory Conversation Aktif**, tombol **`💬 Pilih Conversation (X/Y aktif)`**, serta **3 Pilihan Mode**:
+   - **`1. Auto dari Commit`** — Langsung menyusun 3 kolom logbook dari commit hari ini.
+   - **`2. Commit + Kegiatan Lain`** — Menggabungkan commit hari ini dengan catatan tambahan Anda, atau klik 1 tombol **`⚡ Langsung Pakai Commit + Riwayat Antigravity`**.
+   - **`3. Kegiatan Tanpa Commit`** — Klik **`⚡ Auto dari Riwayat Antigravity`** (jika ada chat hari ini) atau ketik manual kegiatan non-koding Anda.
+3. **Layar Preview (Wajib Sebelum Kirim)**:
+   Menampilkan isi lengkap + jumlah karakter untuk *Uraian aktivitas*, *Pembelajaran yang diperoleh*, dan *Kendala yang dialami* beserta 5 tombol:
+   - **`✅ Kirim ke MagangHub`** *(atau **`🧪 Simulasi Kirim (Dry-Run)`** saat `MONEV_DRY_RUN=true`)* — Mengirim ke `POST /api/v1/attendances/with-daily-log` beserta koordinat lokasi magang Anda.
+   - **`✏️ Revisi via Chat`** — Ketik arahan revisi bebas, AI langsung memperbarui preview.
+   - **`🔄 Generate Ulang`** — Menyusun ulang versi baru dari Gemini AI.
+   - **`📋 Format Tap-to-Copy`** — Mengubah teks ke blok `<code>` siap salin satu sentuhan.
+   - **`❌ Batal`** — Membatalkan draf.
+
+### `/izin`
+- Mengajukan status **Tidak Hadir Dengan Keterangan (`ON_LEAVE`)** untuk izin/sakit (minimal 100 karakter) dengan layar preview sebelum kirim ke `POST /api/v1/attendances`.
+- **Otomatis diblokir** jika Anda sudah absen pada hari tersebut.
 
 ---
 
-## 2. Jadwal Reminder Otomatis
+## 2. Aturan Penulisan AI (`logbook-generator.ts`)
 
-Endpoint `GET /api/cron/reminder` dipicu setiap **Senin–Sabtu pukul 08:00, 10:00, 12:00, 14:00, 16:00, 18:00, 20:00, 22:00, dan 23:00 WIB**:
-- **Otomatis Skip** pada hari Minggu, hari libur nasional, *scheduled off-day*, atau jika `has_attendance === true`.
-- **Anti-Spam**: Tidak mengirim ulang jika pengingat sebelumnya baru dikirim `< 50` menit yang lalu (kecuali pengingat terakhir pukul `23:00 WIB`).
-- **Multi-Akun**: Dikirim ke seluruh Chat ID yang terdaftar di `TELEGRAM_CHAT_ID` (dipisah koma).
+1. Panjang setiap kolom (`activity_log`, `lesson_learned`, `obstacles`) ditargetkan **150–380 karakter** (validasi keras `>= 105` karakter + 1x *self-correction retry* jika kurang).
+2. **Urutan Kronologis**: Commit Git + aktivitas Antigravity digabungkan dalam satu timeline dari paling awal ke paling akhir.
+3. **Larangan Kata Keterangan Waktu Spesifik**: Tidak memakai *"pagi ini"*, *"siang ini"*, *"sore ini"*, *"malam ini"*, atau jam spesifik — hanya *"Hari ini"* dan kata sambung alur (*"lalu"*, *"kemudian"*, *"setelah itu"*).
+4. **Natural & Tanpa Istilah Meta**: Tidak mencantumkan hash commit, path/ekstensi file mentah (`.php`, `.ts`), frasa klise AI, maupun kata *"AI / bot / Antigravity / percakapan"*.
 
 ---
 
-## 3. REST API Endpoints
+## 3. Jadwal Reminder Otomatis
 
-Semua endpoint di bawah (selain `/api/telegram/webhook` dan `/api/cron/reminder`) menggunakan header `Authorization: Bearer <API_SECRET_KEY>`.
+Endpoint `GET /api/cron/reminder` dipicu oleh Supabase `pg_cron` setiap **Senin–Sabtu pukul `08:00, 10:00, 12:00, 14:00, 16:00, 18:00, 20:00, 22:00, dan 23:00 WIB`**:
+- **Otomatis berhenti** jika hari Minggu, hari libur resmi/scheduled off-day, sudah kirim absensi via bot (`attendance_logs.submitted_at`), atau sudah absen di web MagangHub (`has_attendance === true`).
+- **Anti-Spam**: Tidak mengirim ulang dalam jarak `< 50` menit (kecuali pengingat terakhir `23:00 WIB`).
+- **Multi-Akun Resilien**: Dikirim ke semua Chat ID di `TELEGRAM_CHAT_ID` memakai `Promise.allSettled`.
+
+---
+
+## 4. Spesifikasi REST API Internal
+
+Semua endpoint di bawah (selain `/api/telegram/webhook` & `/api/cron/reminder`) menggunakan header `Authorization: Bearer <API_SECRET_KEY>`.
 
 | Method & Path | Keterangan |
 | :--- | :--- |
-| `POST /api/telegram/webhook` | Menerima update Telegram (`X-Telegram-Bot-Api-Secret-Token`). |
+| `POST /api/telegram/webhook` | Webhook update Telegram (`X-Telegram-Bot-Api-Secret-Token`). |
 | `GET /api/cron/reminder` | Trigger reminder terjadwal (`Authorization: Bearer <CRON_SECRET>`). |
 | `POST /api/monev/login` | Login via `{ username, password }` atau `{ rawCurlOrCallbackUrl }`. |
 | `GET /api/monev/status` | Cek status live MagangHub, profil peserta, survei pemblokir, & status sesi. |
@@ -46,5 +90,7 @@ Semua endpoint di bawah (selain `/api/telegram/webhook` dan `/api/cron/reminder`
 | `PATCH /api/repos/[id]` | Ubah `isActive` atau `alias` repository. |
 | `DELETE /api/repos/[id]` | Hapus repository berdasarkan ID atau alias. |
 | `GET /api/commits/today` | Ambil commit hari ini (`?date=YYYY-MM-DD&repo=alias`). |
+| `POST /api/antigravity/sync` | Terima & sanitasi ringkasan conversation Antigravity dari worker lokal. |
+| `GET /api/antigravity/today` | Ambil daftar conversation Antigravity tersinkron (`?date=YYYY-MM-DD`). |
 | `POST /api/attendance/preview` | Generate preview 3 kolom `{ mode, date?, repos?, extraNotes? }`. |
 | `POST /api/attendance/submit` | Submit berdasarkan `{ draftId }` hasil preview (menghormati `MONEV_DRY_RUN`). |
