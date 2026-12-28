@@ -5,6 +5,7 @@ import {
 } from "@/domain/cookie-jar";
 import { validateLeaveDraft, validatePresentLogbookDraft } from "@/domain/logbook-rules";
 import type {
+  MonevAttendanceRecord,
   MonevDailyLogRecord,
   MonevHomeStatus,
   MonevParticipantProfile,
@@ -328,6 +329,78 @@ export class MonevClient {
       },
     );
     return res.data ?? [];
+  }
+
+  async getMonthlyAttendances(
+    participantId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<MonevAttendanceRecord[]> {
+    const res = await this.request<{ data: MonevAttendanceRecord[] }>(
+      "/attendances",
+      {
+        query: {
+          participant_id: participantId,
+          start_date: startDate,
+          end_date: endDate,
+          limit: 100,
+        },
+      },
+    );
+    return res.data ?? [];
+  }
+
+  async reviseDailyLog(payload: {
+    dailyLogId: number;
+    date: string;
+    activity_log: string;
+    lesson_learned: string;
+    obstacles: string;
+  }): Promise<{
+    dryRun: boolean;
+    dailyLogId: number;
+    payloadSent: Record<string, unknown>;
+  }> {
+    const validation = validatePresentLogbookDraft({
+      activity_log: payload.activity_log,
+      lesson_learned: payload.lesson_learned,
+      obstacles: payload.obstacles,
+    });
+    if (!validation.valid) {
+      throw new MonevApiError(
+        validation.errors.join(" "),
+        400,
+        "VALIDATION_ERROR",
+      );
+    }
+
+    const body: Record<string, unknown> = {
+      id: payload.dailyLogId,
+      date: payload.date,
+      activity_log: payload.activity_log,
+      lesson_learned: payload.lesson_learned,
+      obstacles: payload.obstacles,
+      state: "REVISION_SUBMITTED",
+    };
+
+    if (this.config.dryRun) {
+      return {
+        dryRun: true,
+        dailyLogId: payload.dailyLogId,
+        payloadSent: body,
+      };
+    }
+
+    await this.request(`/daily-logs/${payload.dailyLogId}`, {
+      method: "PUT",
+      body,
+    });
+
+    return {
+      dryRun: false,
+      dailyLogId: payload.dailyLogId,
+      payloadSent: body,
+    };
   }
 
   async submitPresentWithDailyLog(payload: {

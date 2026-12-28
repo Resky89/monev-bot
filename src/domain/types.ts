@@ -107,6 +107,15 @@ export interface MonevDailyLogRecord {
   reviewer_notes?: string;
 }
 
+export interface MonevAttendanceRecord {
+  id: number;
+  date: string;
+  status: MonevAttendanceStatus;
+  approval_status: "SUBMITTED" | "APPROVED" | "REJECTED";
+  leave_reason?: string;
+  reviewer_notes?: string;
+}
+
 export interface MonevSurveyItem {
   id: string;
   type: string;

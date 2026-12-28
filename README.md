@@ -31,14 +31,17 @@ Asisten otomatisasi absensi harian peserta **MagangHub Kemnaker** (`https://mone
 
 | Perintah | Kegunaan | Contoh |
 | :--- | :--- | :--- |
-| `/start` / `/help` | Menampilkan panduan penggunaan & mendaftarkan menu bot | `/help` |
-| `/login` | Login akun SIAPkerja otomatis (pesan password otomatis dihapus bot) | `/login` |
-| `/status` | Cek status absen hari ini, hari libur, profil peserta, & status sesi | `/status` |
+| `/start` / `/menu` | Membuka **Dashboard Menu Utama 2-Kolom** (akses semua fitur 1-tap tanpa mengetik) | `/menu` |
+| `/help` | Menampilkan panduan penggunaan singkat | `/help` |
+| `/absen` | Mulai absensi: filter repo (jika >1 repo) + pilih conversation + 3 mode + **🎙️ Voice Note** + preview | `/absen` |
+| `/riwayat` | Rekap kehadiran & status approval bulan berjalan + cek survei pemblokir | `/riwayat` |
+| `/revisi` | Cek logbook `NEEDS_REVISION` dari mentor & buat draf perbaikan otomatis | `/revisi` |
 | `/commits` | Lihat seluruh commit Anda hari ini di semua branch & repo aktif | `/commits` |
 | `/chats` | Pilih (`☑️`/`⬜`) conversation Antigravity hari ini untuk memori AI | `/chats` |
 | `/repo` | Lihat daftar repo, toggle aktif/nonaktif, tambah, atau hapus repo | `/repo tambah owner/nama alias` |
-| `/absen` | Mulai absensi: cek commit + pilih conversation + 3 mode + preview | `/absen` |
-| `/izin` | Ajukan *Tidak Hadir Dengan Keterangan* (`ON_LEAVE`, min. 100 kar) | `/izin` |
+| `/status` & `/refresh` | Cek status absen hari ini & perpanjang rolling token (+30 hari) langsung dari HP | `/refresh` |
+| `/login` | Login / pulihkan sesi otomatis ke MagangHub | `/login` |
+| `/izin` | Ajukan *Tidak Hadir Dengan Keterangan* (`ON_LEAVE`, min. 100 kar, dukung Voice Note) | `/izin` |
 
 > Dokumentasi lengkap alur tombol inline & contoh penggunaan tersedia di [docs/bot-and-rest-api.md](docs/bot-and-rest-api.md).
 
@@ -64,7 +67,8 @@ Salin [.env.example](.env.example) menjadi `.env` (file `.env` otomatis diabaika
 Jalankan file SQL berikut di **SQL Editor** Supabase secara berurutan:
 1. [supabase/migrations/001_initial_monev_bot_schema.sql](supabase/migrations/001_initial_monev_bot_schema.sql) — 4 tabel inti + fungsi *atomic refresh lock*.
 2. [supabase/migrations/003_antigravity_daily_notes.sql](supabase/migrations/003_antigravity_daily_notes.sql) — tabel memori conversation Antigravity harian.
-3. Salin [supabase/seed.example.sql](supabase/seed.example.sql) menjadi `supabase/seed.sql` (diabaikan git), isi repo Anda, lalu jalankan di SQL Editor.
+3. [supabase/migrations/004_reminder_snooze.sql](supabase/migrations/004_reminder_snooze.sql) — kolom `snoozed_until` untuk tombol tunda pengingat (`🔕 Ingatkan 17:00 / 20:00`).
+4. Salin [supabase/seed.example.sql](supabase/seed.example.sql) menjadi `supabase/seed.sql` (diabaikan git), isi repo Anda, lalu jalankan di SQL Editor.
 
 ### 4. Verifikasi Lokal & Unit Test
 ```powershell

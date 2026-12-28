@@ -74,7 +74,7 @@ describe("Antigravity Transcript Redactor, Parser & Gemini Integration", () => {
     const mockAi: GenAiClientLike = {
       models: {
         generateContent: async ({ contents }) => {
-          capturedPrompt = contents;
+          capturedPrompt = String(contents);
           return {
             text: JSON.stringify({
               activity_log:

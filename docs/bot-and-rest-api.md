@@ -4,8 +4,21 @@
 
 Bot hanya merespons Chat ID yang terdaftar di `TELEGRAM_CHAT_ID` (mendukung multi-akun dipisah koma, mis. `111111111,222222222`).
 
-### `/start` dan `/help`
-- Mendaftarkan menu perintah bot (`setMyCommands`) dan menampilkan ringkasan singkat seluruh perintah serta 3 mode absensi.
+### `/start` dan `/menu`
+- Mendaftarkan menu perintah bot (`setMyCommands`) dan menampilkan **Dashboard Menu Utama 2-Kolom** (`📝 Absen Hari Ini`, `💻 Commit Hari Ini`, `💬 Conversations`, `📅 Rekap Bulanan`, `⚠️ Cek Revisi`, `📊 Status & Token`, `📁 Kelola Repo`, `🏥 Ajukan Izin`) dengan ringkasan status hari ini dalam `<blockquote>`.
+
+### `/riwayat`
+- Mengambil rekap kehadiran bulan berjalan (`GET /api/v1/attendances` + `GET /api/v1/daily-logs` + `GET /api/v1/surveys`), menampilkan jumlah **Hadir Approved**, **Menunggu Review**, **Perlu Revisi**, **Izin (`ON_LEAVE`)**, **Alpha**, 7 catatan terakhir, dan peringatan jika survei akhir program aktif.
+
+### `/revisi`
+- Mencari logbook bulan ini yang berstatus **`NEEDS_REVISION`** beserta catatan mentor (`reviewer_notes`).
+- Klik **`✨ Buat Draf Revisi`** agar Gemini AI langsung menyusun perbaikan berdasarkan catatan mentor, tampilkan preview, lalu 1 klik kirim ke `PUT /api/v1/daily-logs/{id}` (`state: "REVISION_SUBMITTED"`).
+
+### `/refresh`
+- Memperbarui `access_token` (6 jam) dan memperpanjang *rolling* `monev_refresh_token` (+30 hari) langsung dari HP (berjalan di Vercel meski laptop mati).
+
+### `/help`
+- Menampilkan ringkasan panduan penggunaan bot.
 
 ### `/login` (atau `/sesi`)
 - Menghubungkan bot ke akun SIAPkerja / MagangHub Anda:
@@ -40,9 +53,9 @@ Mengelola daftar repository GitHub yang dipantau bot:
 Alur utama pengisian kehadiran harian:
 1. Bot mengecek terlebih dahulu apakah Anda sudah absen hari ini (`has_attendance` di MagangHub & `attendance_logs` lokal). **Jika sudah absen, perintah langsung diblokir.**
 2. Menampilkan ringkasan **Commit Hari Ini**, **Memory Conversation Aktif**, tombol **`💬 Pilih Conversation (X/Y aktif)`**, serta **3 Pilihan Mode**:
-   - **`1. Auto dari Commit`** — Langsung menyusun 3 kolom logbook dari commit hari ini.
-   - **`2. Commit + Kegiatan Lain`** — Menggabungkan commit hari ini dengan catatan tambahan Anda, atau klik 1 tombol **`⚡ Langsung Pakai Commit + Riwayat Antigravity`**.
-   - **`3. Kegiatan Tanpa Commit`** — Klik **`⚡ Auto dari Riwayat Antigravity`** (jika ada chat hari ini) atau ketik manual kegiatan non-koding Anda.
+   - **`1. Auto dari Commit`** — Jika ada commit di `> 1` repo hari ini, bot menampilkan checklist pemilihan repo (`☑️`/`⬜`) sebelum menyusun 3 kolom logbook.
+   - **`2. Commit + Kegiatan Lain`** — Menggabungkan commit hari ini dengan ketikan teks, **🎙️ Voice Note Telegram**, atau 1 klik **`⚡ Langsung Pakai Commit + Riwayat Antigravity`**.
+   - **`3. Kegiatan Tanpa Commit`** — Klik **`⚡ Auto dari Riwayat Antigravity`**, rekam **🎙️ Voice Note**, atau ketik manual kegiatan non-koding Anda.
 3. **Layar Preview (Wajib Sebelum Kirim)**:
    Menampilkan isi lengkap + jumlah karakter untuk *Uraian aktivitas*, *Pembelajaran yang diperoleh*, dan *Kendala yang dialami* beserta 5 tombol:
    - **`✅ Kirim ke MagangHub`** *(atau **`🧪 Simulasi Kirim (Dry-Run)`** saat `MONEV_DRY_RUN=true`)* — Mengirim ke `POST /api/v1/attendances/with-daily-log` beserta koordinat lokasi magang Anda.
@@ -71,7 +84,8 @@ Alur utama pengisian kehadiran harian:
 Endpoint `GET /api/cron/reminder` dipicu oleh Supabase `pg_cron` setiap **Senin–Sabtu pukul `08:00, 10:00, 12:00, 14:00, 16:00, 18:00, 20:00, 22:00, dan 23:00 WIB`**:
 - **Otomatis berhenti** jika hari Minggu, hari libur resmi/scheduled off-day, sudah kirim absensi via bot (`attendance_logs.submitted_at`), atau sudah absen di web MagangHub (`has_attendance === true`).
 - **Anti-Spam**: Tidak mengirim ulang dalam jarak `< 50` menit (kecuali pengingat terakhir `23:00 WIB`).
-- **Multi-Akun Resilien**: Dikirim ke semua Chat ID di `TELEGRAM_CHAT_ID` memakai `Promise.allSettled`.
+- **Snooze Reminder:** Pesan pengingat pagi/siang menyertakan tombol **`🔕 Ingatkan 17:00`** dan **`🔕 Ingatkan 20:00`** (`attendance_logs.snoozed_until`) agar tidak mengganggu fokus kerja namun tetap mengingatkan sebelum batas `23:59 WIB`.
+- **Multi-Akun Resilien:** Dikirim ke semua Chat ID di `TELEGRAM_CHAT_ID` memakai `Promise.allSettled`.
 
 ---
 

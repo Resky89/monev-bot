@@ -13,7 +13,10 @@ import {
   listAntigravityNotesByDate,
   toggleAntigravityNoteExcluded,
 } from "@/lib/antigravity/notes-store";
-import { generateNaturalLogbookDraft } from "@/lib/gemini/logbook-generator";
+import {
+  generateNaturalLogbookDraft,
+  transcribeTelegramVoiceNote,
+} from "@/lib/gemini/logbook-generator";
 import {
   fetchTodayCommitsAcrossRepos,
   parseGitHubRepoIdentifier,
@@ -39,6 +42,7 @@ import {
   answerTelegramCallback,
   defaultTelegramTransport,
   deleteTelegramMessage,
+  downloadTelegramFileAsBase64,
   editTelegramMessage,
   escapeTelegramHtml,
   sendTelegramMessage,
@@ -51,8 +55,12 @@ import {
   formatAntigravityChatsMessage,
   formatCommitsSummary,
   formatHelpMessage,
+  formatMainMenuMessage,
+  formatMonthlySummaryMessage,
+  formatNeedsRevisionMessage,
   formatPreviewMessage,
   formatRepoListMessage,
+  formatRepoPickerForCommitMode,
   MONEV_BOT_COMMANDS,
 } from "./formatters";
 import {
@@ -64,6 +72,11 @@ export interface IncomingTelegramMessage {
   messageId: number;
   chatId: string;
   text: string;
+  voice?: {
+    fileId: string;
+    mimeType: string;
+    duration?: number;
+  };
 }
 
 export interface IncomingTelegramCallback {
@@ -103,6 +116,8 @@ export interface BotDependencies {
     id: string,
     isExcluded: boolean,
   ) => Promise<AntigravityDailyNote | null>;
+  transcribeVoice?: (fileId: string, mimeType: string) => Promise<string>;
+  snoozeReminder?: (dateStr: string, untilIso: string) => Promise<void>;
 }
 
 export function createDefaultBotDependencies(): BotDependencies {
@@ -159,7 +174,76 @@ export function createDefaultBotDependencies(): BotDependencies {
     },
     listAntigravityNotes: listAntigravityNotesByDate,
     toggleAntigravityNote: toggleAntigravityNoteExcluded,
+    transcribeVoice: async (fileId, mimeType) => {
+      const { base64 } = await downloadTelegramFileAsBase64(
+        fileId,
+        defaultTelegramTransport,
+      );
+      return transcribeTelegramVoiceNote({ base64Audio: base64, mimeType });
+    },
+    snoozeReminder: async (dateStr, untilIso) => {
+      const supabase = createAdminClient();
+      await supabase.from("attendance_logs").upsert(
+        {
+          date: dateStr,
+          snoozed_until: untilIso,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "date" },
+      );
+    },
   };
+}
+
+async function safeGetMonthlyData(deps: BotDependencies, dateStr: string) {
+  const session = await deps.sessionStore.getSession();
+  const participantId =
+    session.participantId ?? (await deps.monevClient.getParticipantProfile()).id;
+  const monthStart = `${dateStr.slice(0, 7)}-01`;
+  const [attendances, dailyLogs, blockingSurveys] = await Promise.all([
+    deps.monevClient.getMonthlyAttendances(participantId, monthStart, dateStr),
+    deps.monevClient.getRecentDailyLogs(participantId, monthStart),
+    deps.monevClient.getBlockingSurveys().catch(() => []),
+  ]);
+  return { participantId, monthStart, attendances, dailyLogs, blockingSurveys };
+}
+
+async function sendMainMenu(
+  chatId: string,
+  deps: BotDependencies,
+  editMessageId?: number,
+): Promise<void> {
+  const todayWib = getJakartaDateParts().dateStr;
+  const homeStatus = await safeGetHomeStatus(deps);
+  const dateStr = homeStatus?.date ?? todayWib;
+  let needsRevisionCount = 0;
+  try {
+    const { dailyLogs } = await safeGetMonthlyData(deps, dateStr);
+    needsRevisionCount = dailyLogs.filter(
+      (l) => l.state === "NEEDS_REVISION",
+    ).length;
+  } catch {
+    // Non-critical
+  }
+
+  const { text, replyMarkup } = formatMainMenuMessage({
+    dateStr,
+    homeStatus,
+    needsRevisionCount,
+    dryRun: deps.monevClient.isDryRun,
+  });
+
+  if (editMessageId) {
+    await editTelegramMessage(
+      chatId,
+      editMessageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+  } else {
+    await sendTelegramMessage(chatId, text, replyMarkup, deps.transport);
+  }
 }
 
 async function safeListAntigravityNotes(
@@ -314,8 +398,39 @@ export async function handleTelegramMessage(
   msg: IncomingTelegramMessage,
   deps: BotDependencies = createDefaultBotDependencies(),
 ): Promise<void> {
-  const text = msg.text.trim();
+  let text = msg.text.trim();
   const todayWib = getJakartaDateParts().dateStr;
+
+  // 0. Jika user mengirim Voice Note, transkripsikan lewat Gemini multimodal terlebih dahulu
+  if (!text && msg.voice) {
+    await sendTelegramTyping(msg.chatId, deps.transport);
+    if (!deps.transcribeVoice) {
+      await sendTelegramMessage(
+        msg.chatId,
+        "Fitur Voice Note belum diaktifkan.",
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+    try {
+      text = await deps.transcribeVoice(msg.voice.fileId, msg.voice.mimeType);
+      await sendTelegramMessage(
+        msg.chatId,
+        `🎙️ <b>Transkrip Voice Note:</b>\n<blockquote>${escapeTelegramHtml(text)}</blockquote>`,
+        undefined,
+        deps.transport,
+      );
+    } catch (err) {
+      await sendTelegramMessage(
+        msg.chatId,
+        `❌ Gagal memproses Voice Note: ${escapeTelegramHtml(err instanceof Error ? err.message : "unknown")}`,
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+  }
 
   // 1. Cek perintah slash command
   if (text.startsWith("/")) {
@@ -323,14 +438,78 @@ export async function handleTelegramMessage(
     const cmd = rawCmd.toLowerCase().split("@")[0];
     const argStr = restArgs.join(" ").trim();
 
-    if (cmd === "/start" || cmd === "/help") {
+    if (cmd === "/start" || cmd === "/menu") {
       await setTelegramCommands(MONEV_BOT_COMMANDS, deps.transport).catch(() => {});
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      await sendMainMenu(msg.chatId, deps);
+      return;
+    }
+
+    if (cmd === "/help") {
       await sendTelegramMessage(
         msg.chatId,
         formatHelpMessage(),
-        undefined,
+        {
+          inline_keyboard: [[{ text: "🏠 Buka Menu Utama", callback_data: "nav:menu" }]],
+        },
         deps.transport,
       );
+      return;
+    }
+
+    if (cmd === "/riwayat") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      try {
+        const home = await safeGetHomeStatus(deps);
+        const dateStr = home?.date ?? todayWib;
+        const { attendances, dailyLogs, blockingSurveys } =
+          await safeGetMonthlyData(deps, dateStr);
+        const monthLabel = new Intl.DateTimeFormat("id-ID", {
+          timeZone: "Asia/Jakarta",
+          month: "long",
+          year: "numeric",
+        }).format(new Date(`${dateStr}T12:00:00+07:00`));
+        const { text: summaryText, replyMarkup } = formatMonthlySummaryMessage({
+          monthLabel,
+          attendances,
+          dailyLogs,
+          blockingSurveys,
+        });
+        await sendTelegramMessage(
+          msg.chatId,
+          summaryText,
+          replyMarkup,
+          deps.transport,
+        );
+      } catch (err) {
+        await sendTelegramMessage(
+          msg.chatId,
+          `⚠️ Gagal memuat rekap bulanan: ${escapeTelegramHtml(err instanceof Error ? err.message : "unknown")}`,
+          undefined,
+          deps.transport,
+        );
+      }
+      return;
+    }
+
+    if (cmd === "/revisi") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      try {
+        const home = await safeGetHomeStatus(deps);
+        const dateStr = home?.date ?? todayWib;
+        const { dailyLogs } = await safeGetMonthlyData(deps, dateStr);
+        const needsRev = dailyLogs.filter((l) => l.state === "NEEDS_REVISION");
+        const { text: revText, replyMarkup } =
+          formatNeedsRevisionMessage(needsRev);
+        await sendTelegramMessage(msg.chatId, revText, replyMarkup, deps.transport);
+      } catch (err) {
+        await sendTelegramMessage(
+          msg.chatId,
+          `⚠️ Gagal mengecek logbook revisi: ${escapeTelegramHtml(err instanceof Error ? err.message : "unknown")}`,
+          undefined,
+          deps.transport,
+        );
+      }
       return;
     }
 
@@ -898,6 +1077,274 @@ export async function handleTelegramCallback(
     return;
   }
 
+  // 0a. Navigasi tombol Dashboard Menu Utama (/menu)
+  if (action === "nav" && parts[1]) {
+    const target = parts[1];
+    await answerTelegramCallback(cb.callbackQueryId, undefined, false, deps.transport);
+    if (target === "menu") {
+      await sendMainMenu(cb.chatId, deps, cb.messageId);
+      return;
+    }
+    const cmdMap: Record<string, string> = {
+      absen: "/absen",
+      commits: "/commits",
+      chats: "/chats",
+      riwayat: "/riwayat",
+      revisi: "/revisi",
+      status: "/status",
+      repo: "/repo",
+      izin: "/izin",
+    };
+    const mapped = cmdMap[target];
+    if (mapped) {
+      await handleTelegramMessage(
+        { messageId: cb.messageId, chatId: cb.chatId, text: mapped },
+        deps,
+      );
+    }
+    return;
+  }
+
+  // 0b. Snooze Reminder (Ingatkan Nanti Jam 17:00 / 20:00 WIB)
+  if (action === "snooze" && parts[1] && parts[2]) {
+    const dateStr = parts[1];
+    const targetHour = parts[2].padStart(2, "0");
+    const untilIso = `${dateStr}T${targetHour}:00:00+07:00`;
+    if (deps.snoozeReminder) {
+      await deps.snoozeReminder(dateStr, untilIso);
+    }
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      `Ditunda sampai ${targetHour}:00 WIB`,
+      false,
+      deps.transport,
+    );
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      `🔕 <b>Pengingat Ditunda Sampai ${targetHour}:00 WIB</b>\nBot tidak akan mengingatkan sementara dan akan menyapa lagi pukul <b>${targetHour}:00 WIB</b>.`,
+      {
+        inline_keyboard: [[{ text: "📝 Absen Sekarang Saja", callback_data: "nav:absen" }]],
+      },
+      deps.transport,
+    );
+    return;
+  }
+
+  // 0c. Auto-Revisi Logbook Mentor (NEEDS_REVISION)
+  if (action === "revlog" && parts[1] && parts[2]) {
+    const logId = Number.parseInt(parts[1], 10);
+    const logDate = parts[2];
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      "Menyusun draf revisi mentor...",
+      false,
+      deps.transport,
+    );
+    try {
+      const { dailyLogs } = await safeGetMonthlyData(deps, logDate);
+      const targetLog = dailyLogs.find((l) => l.id === logId);
+      if (!targetLog) {
+        await sendTelegramMessage(
+          cb.chatId,
+          "Logbook revisi tidak ditemukan.",
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      const draft = await deps.generateDraft({
+        mode: "MANUAL_ONLY",
+        dateStr: targetLog.date,
+        commits: [],
+        previousDraft: {
+          activity_log: targetLog.activity_log,
+          lesson_learned: targetLog.lesson_learned,
+          obstacles: targetLog.obstacles,
+        },
+        mentorNotes:
+          targetLog.reviewer_notes ||
+          "Lengkapi uraian aktivitas, pembelajaran, dan kendala agar lebih jelas.",
+      });
+
+      const state = await deps.stateStore.createState({
+        chatId: cb.chatId,
+        step: "PENDING_APPROVAL",
+        mode: "MANUAL_ONLY",
+        targetDate: targetLog.date,
+        draftPayload: {
+          logbook: draft,
+          revisionLogId: targetLog.id,
+          reviewerNotes: targetLog.reviewer_notes,
+        },
+      });
+
+      const { text, replyMarkup } = formatPreviewMessage({
+        stateId: state.id,
+        dateStr: targetLog.date,
+        mode: "MANUAL_ONLY",
+        draft,
+        reposUsed: [],
+        dryRun: deps.monevClient.isDryRun,
+        isMentorRevision: true,
+      });
+      await editTelegramMessage(
+        cb.chatId,
+        cb.messageId,
+        text,
+        replyMarkup,
+        deps.transport,
+      );
+    } catch (err) {
+      await sendTelegramMessage(
+        cb.chatId,
+        `❌ Gagal menyusun revisi: ${escapeTelegramHtml(err instanceof Error ? err.message : "unknown")}`,
+        undefined,
+        deps.transport,
+      );
+    }
+    return;
+  }
+
+  // 0d. Submit Revisi Logbook Mentor (PUT /api/v1/daily-logs/{id})
+  if (action === "subrev" && parts[1]) {
+    const claimed = await deps.stateStore.claimForSubmit(parts[1]);
+    if (
+      !claimed ||
+      !claimed.draftPayload?.logbook ||
+      !claimed.draftPayload?.revisionLogId
+    ) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Draft revisi sudah diproses atau kedaluwarsa.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      deps.monevClient.isDryRun
+        ? "Simulasi kirim revisi..."
+        : "Mengirim revisi ke MagangHub...",
+      false,
+      deps.transport,
+    );
+
+    try {
+      const res = await deps.monevClient.reviseDailyLog({
+        dailyLogId: claimed.draftPayload.revisionLogId,
+        date: claimed.targetDate,
+        activity_log: claimed.draftPayload.logbook.activity_log,
+        lesson_learned: claimed.draftPayload.logbook.lesson_learned,
+        obstacles: claimed.draftPayload.logbook.obstacles,
+      });
+
+      await deps.stateStore.updateState(claimed.id, { step: "SUBMITTED" });
+      await editTelegramMessage(
+        cb.chatId,
+        cb.messageId,
+        res.dryRun
+          ? `🧪 <b>Simulasi Kirim Revisi Berhasil (Dry-Run)</b>\nTanggal: ${claimed.targetDate} (Log ID: <code>${res.dailyLogId}</code>)`
+          : `✅ <b>Revisi Logbook Berhasil Dikirim ke MagangHub!</b>\nTanggal: ${claimed.targetDate} (Status: <code>REVISION_SUBMITTED</code>)`,
+        {
+          inline_keyboard: [[{ text: "🏠 Menu Utama", callback_data: "nav:menu" }]],
+        },
+        deps.transport,
+      );
+    } catch (err) {
+      await deps.stateStore.updateState(claimed.id, { step: "PENDING_APPROVAL" });
+      await sendTelegramMessage(
+        cb.chatId,
+        `❌ Gagal mengirim revisi: ${escapeTelegramHtml(err instanceof Error ? err.message : "unknown")}`,
+        undefined,
+        deps.transport,
+      );
+    }
+    return;
+  }
+
+  // 0e. Toggle & Generate Repo Pilihan pada Mode 1 (Multi-Repo)
+  if (action === "m1tog" && parts[1] && parts[2] !== undefined) {
+    const state = await deps.stateStore.getById(parts[1]);
+    const idx = Number.parseInt(parts[2], 10);
+    if (!state || state.step !== "SELECTING_REPOS") {
+      await answerTelegramCallback(cb.callbackQueryId, "Sesi berakhir.", false, deps.transport);
+      return;
+    }
+    const withCommits = state.commitsSnapshot.filter((g) => g.commits.length > 0);
+    const targetRepo = withCommits[idx];
+    if (!targetRepo) return;
+
+    const selected = new Set(state.selectedRepos);
+    if (selected.has(targetRepo.repoAlias)) {
+      selected.delete(targetRepo.repoAlias);
+    } else {
+      selected.add(targetRepo.repoAlias);
+    }
+    const nextSelected = Array.from(selected);
+    await deps.stateStore.updateState(state.id, { selectedRepos: nextSelected });
+
+    const { text, replyMarkup } = formatRepoPickerForCommitMode({
+      stateId: state.id,
+      dateStr: state.targetDate,
+      groups: state.commitsSnapshot,
+      selectedRepos: nextSelected,
+    });
+    await answerTelegramCallback(cb.callbackQueryId, undefined, false, deps.transport);
+    await editTelegramMessage(cb.chatId, cb.messageId, text, replyMarkup, deps.transport);
+    return;
+  }
+
+  if (action === "m1gen" && parts[1]) {
+    const state = await deps.stateStore.getById(parts[1]);
+    if (!state || state.step !== "SELECTING_REPOS") {
+      await answerTelegramCallback(cb.callbackQueryId, "Sesi berakhir.", false, deps.transport);
+      return;
+    }
+    if (state.selectedRepos.length === 0) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Pilih minimal 1 repository terlebih dahulu.",
+        true,
+        deps.transport,
+      );
+      return;
+    }
+
+    await answerTelegramCallback(cb.callbackQueryId, "Menyusun preview...", false, deps.transport);
+    const selectedSet = new Set(state.selectedRepos);
+    const filteredGroups = state.commitsSnapshot.filter((g) =>
+      selectedSet.has(g.repoAlias),
+    );
+    const recentLogs = await safeGetRecentLogs(deps, state.targetDate);
+    const draft = await deps.generateDraft({
+      mode: "COMMIT_ONLY",
+      dateStr: state.targetDate,
+      commits: filteredGroups,
+      recentLogs,
+    });
+
+    await deps.stateStore.updateState(state.id, {
+      step: "PENDING_APPROVAL",
+      commitsSnapshot: filteredGroups,
+      draftPayload: { logbook: draft },
+    });
+
+    const { text, replyMarkup } = formatPreviewMessage({
+      stateId: state.id,
+      dateStr: state.targetDate,
+      mode: "COMMIT_ONLY",
+      draft,
+      reposUsed: state.selectedRepos,
+      dryRun: deps.monevClient.isDryRun,
+    });
+    await editTelegramMessage(cb.chatId, cb.messageId, text, replyMarkup, deps.transport);
+    return;
+  }
+
   // 1. Toggle aktif/nonaktif repo
   if (action === "repotog" && parts[1]) {
     const repos = await deps.listRepos();
@@ -1127,6 +1574,32 @@ export async function handleTelegramCallback(
           cb.chatId,
           "Belum ada commit hari ini di repo aktif. Pilih <b>Mode 3 (Kegiatan Tanpa Commit)</b> atau <b>Mode 2</b>.",
           undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      // Jika ada commit di > 1 repo hari ini, tampilkan checklist pemilihan repo dulu
+      if (reposWithCommits.length > 1) {
+        const pickState = await deps.stateStore.createState({
+          chatId: cb.chatId,
+          step: "SELECTING_REPOS",
+          mode: "COMMIT_ONLY",
+          targetDate: dateStr,
+          selectedRepos: reposWithCommits,
+          commitsSnapshot: groups,
+        });
+        const { text, replyMarkup } = formatRepoPickerForCommitMode({
+          stateId: pickState.id,
+          dateStr,
+          groups,
+          selectedRepos: reposWithCommits,
+        });
+        await editTelegramMessage(
+          cb.chatId,
+          cb.messageId,
+          text,
+          replyMarkup,
           deps.transport,
         );
         return;

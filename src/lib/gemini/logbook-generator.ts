@@ -25,6 +25,7 @@ export interface GenerateLogbookParams {
   antigravityNotes?: AntigravityDailyNote[];
   extraNotes?: string | null;
   revisionInstruction?: string | null;
+  mentorNotes?: string | null;
   previousDraft?: GeneratedLogbookDraft | null;
   recentLogs?: MonevDailyLogRecord[];
 }
@@ -33,7 +34,7 @@ export interface GenAiClientLike {
   models: {
     generateContent: (args: {
       model: string;
-      contents: string;
+      contents: unknown;
       config?: Record<string, unknown>;
     }) => Promise<{ text?: string }>;
   };
@@ -130,14 +131,21 @@ function buildPrompt(params: GenerateLogbookParams): string {
     }
   }
 
-  if (params.previousDraft && params.revisionInstruction?.trim()) {
+  if (params.previousDraft && (params.revisionInstruction?.trim() || params.mentorNotes?.trim())) {
     sections.push("\n--- DRAF SEBELUMNYA ---");
     sections.push(`activity_log: ${params.previousDraft.activity_log}`);
     sections.push(`lesson_learned: ${params.previousDraft.lesson_learned}`);
     sections.push(`obstacles: ${params.previousDraft.obstacles}`);
-    sections.push(
-      `\n--- INSTRUKSI REVISI USER ---\n${params.revisionInstruction.trim()}`,
-    );
+    if (params.mentorNotes?.trim()) {
+      sections.push(
+        `\n--- CATATAN REVISI DARI MENTOR (WAJIB DIPERBAIKI) ---\n${params.mentorNotes.trim()}`,
+      );
+    }
+    if (params.revisionInstruction?.trim()) {
+      sections.push(
+        `\n--- INSTRUKSI REVISI USER ---\n${params.revisionInstruction.trim()}`,
+      );
+    }
   }
 
   sections.push(
@@ -229,4 +237,41 @@ export async function generateNaturalLogbookDraft(
   }
 
   throw new Error("Gagal menghasilkan draf logbook.");
+}
+
+/**
+ * Mentranskrip Voice Note Telegram (audio/ogg) menjadi teks Bahasa Indonesia
+ * yang rapi menggunakan Gemini multimodal inlineData.
+ */
+export async function transcribeTelegramVoiceNote(
+  params: { base64Audio: string; mimeType?: string },
+  aiClient?: GenAiClientLike,
+): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!aiClient && !apiKey) {
+    throw new Error("GEMINI_API_KEY belum diatur di environment variables.");
+  }
+
+  const ai: GenAiClientLike =
+    aiClient ?? (new GoogleGenAI({ apiKey }) as unknown as GenAiClientLike);
+  const model = process.env.GEMINI_MODEL?.trim() || "gemini-3-flash-preview";
+
+  const response = await ai.models.generateContent({
+    model,
+    contents: [
+      {
+        inlineData: {
+          data: params.base64Audio,
+          mimeType: params.mimeType || "audio/ogg",
+        },
+      },
+      "Transkripsikan rekaman suara Bahasa Indonesia ini secara akurat menjadi teks bersih tanpa menambahkan komentar atau penjelasan tambahan.",
+    ],
+  });
+
+  const transcript = response.text?.trim() ?? "";
+  if (!transcript) {
+    throw new Error("Suara tidak dapat dikenali. Coba rekam ulang lebih jelas.");
+  }
+  return transcript;
 }

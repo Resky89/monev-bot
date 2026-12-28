@@ -160,3 +160,40 @@ export async function setTelegramCommands(
 ): Promise<void> {
   await transport.callApi("setMyCommands", { commands });
 }
+
+const MAX_VOICE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+export async function downloadTelegramFileAsBase64(
+  fileId: string,
+  transport: TelegramApiTransport = defaultTelegramTransport,
+): Promise<{ base64: string; filePath: string }> {
+  const fileInfo = await transport.callApi<{
+    file_path?: string;
+    file_size?: number;
+  }>("getFile", { file_id: fileId });
+
+  if (!fileInfo.file_path) {
+    throw new Error("Path file audio Telegram tidak ditemukan.");
+  }
+  if (fileInfo.file_size && fileInfo.file_size > MAX_VOICE_BYTES) {
+    throw new Error("Ukuran Voice Note terlalu besar (maksimal 5 MB).");
+  }
+
+  const token = getBotToken();
+  const res = await fetch(
+    `https://api.telegram.org/file/bot${token}/${fileInfo.file_path}`,
+  );
+  if (!res.ok) {
+    throw new Error(`Gagal mengunduh Voice Note Telegram (HTTP ${res.status}).`);
+  }
+
+  const arrBuf = await res.arrayBuffer();
+  if (arrBuf.byteLength > MAX_VOICE_BYTES) {
+    throw new Error("Ukuran Voice Note melebihi batas 5 MB.");
+  }
+
+  return {
+    base64: Buffer.from(arrBuf).toString("base64"),
+    filePath: fileInfo.file_path,
+  };
+}

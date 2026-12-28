@@ -26,6 +26,8 @@ export interface PendingDraftPayload {
   leaveReason?: string;
   loginUsername?: string;
   oauthAuthorizeUrl?: string;
+  revisionLogId?: number;
+  reviewerNotes?: string;
 }
 
 export interface PendingStateRecord {

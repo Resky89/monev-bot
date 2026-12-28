@@ -36,7 +36,29 @@ export class MockMonevServer {
   refreshCallCount = 0;
   submitPresentCallCount = 0;
   submitLeaveCallCount = 0;
+  reviseLogCallCount = 0;
   lastSubmittedPayload: Record<string, unknown> | null = null;
+  dailyLogsData: Array<Record<string, unknown>> = [
+    {
+      id: 18795303,
+      date: "2026-12-23",
+      activity_log:
+        "Hari ini saya melakukan pengujian pada pembaruan portal web dan merapikan tampilan jadwal dokter.",
+      lesson_learned:
+        "Saya belajar pentingnya mengecek ulang fungsi filter di berbagai ukuran layar.",
+      obstacles:
+        "Sempat perlu penyesuaian kecil pada tata letak mobile agar tombol tidak terpotong.",
+      state: "APPROVED",
+    },
+  ];
+  attendancesData: Array<Record<string, unknown>> = [
+    {
+      id: 19689634,
+      date: "2026-12-23",
+      status: "PRESENT",
+      approval_status: "APPROVED",
+    },
+  ];
   private tokenSeq = 1;
 
   constructor(opts: MockMonevServerOptions = {}) {
@@ -326,23 +348,29 @@ export class MockMonevServer {
 
         if (method === "GET" && url.pathname === "/api/v1/daily-logs") {
           return new Response(
-            JSON.stringify({
-              data: [
-                {
-                  id: 18795303,
-                  date: "2026-12-23",
-                  activity_log:
-                    "Hari ini saya melakukan pengujian pada pembaruan portal web dan merapikan tampilan jadwal dokter.",
-                  lesson_learned:
-                    "Saya belajar pentingnya mengecek ulang fungsi filter di berbagai ukuran layar.",
-                  obstacles:
-                    "Sempat perlu penyesuaian kecil pada tata letak mobile agar tombol tidak terpotong.",
-                  state: "APPROVED",
-                },
-              ],
-            }),
+            JSON.stringify({ data: this.dailyLogsData }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
+        }
+
+        if (method === "GET" && url.pathname === "/api/v1/attendances") {
+          return new Response(
+            JSON.stringify({ data: this.attendancesData }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        if (method === "PUT" && /^\/api\/v1\/daily-logs\/\d+$/.test(url.pathname)) {
+          this.reviseLogCallCount++;
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+            string,
+            unknown
+          >;
+          this.lastSubmittedPayload = body;
+          return new Response(JSON.stringify({ data: body }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
         }
 
         if (

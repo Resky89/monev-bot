@@ -35,6 +35,7 @@ export interface ReminderDependencies {
   getLastRemindedAt?: (dateStr: string) => Promise<string | null>;
   markReminded?: (dateStr: string) => Promise<void>;
   hasLocalSubmitted?: (dateStr: string) => Promise<boolean>;
+  getSnoozedUntil?: (dateStr: string) => Promise<string | null>;
 }
 
 export async function runAttendanceReminder(
@@ -121,6 +122,26 @@ export async function runAttendanceReminder(
       };
     }
 
+    const snoozedUntil = deps.getSnoozedUntil
+      ? await deps.getSnoozedUntil(home.date)
+      : deps.monevClient
+        ? null
+        : await getSupabaseSnoozedUntil(home.date);
+
+    // Hormati snooze kecuali pengingat darurat terakhir pukul 23:00 WIB
+    if (
+      snoozedUntil &&
+      parts.hour < 23 &&
+      now.getTime() < new Date(snoozedUntil).getTime()
+    ) {
+      return {
+        action: "SKIPPED",
+        reason: `Reminder sedang di-snooze sampai ${snoozedUntil}.`,
+        dateStr: home.date,
+        hourWib: parts.hour,
+      };
+    }
+
     const lastRemindedAt = deps.getLastRemindedAt
       ? await deps.getLastRemindedAt(home.date)
       : await getSupabaseLastRemindedAt(home.date);
@@ -147,10 +168,21 @@ export async function runAttendanceReminder(
       ? await deps.fetchCommits(repos, home.date)
       : (await fetchTodayCommitsAcrossRepos({ repos, dateStr: home.date })).groups;
 
+    let needsRevisionCount = 0;
+    try {
+      const profile = await monevClient.getParticipantProfile();
+      const monthStart = `${home.date.slice(0, 7)}-01`;
+      const logs = await monevClient.getRecentDailyLogs(profile.id, monthStart);
+      needsRevisionCount = logs.filter((l) => l.state === "NEEDS_REVISION").length;
+    } catch {
+      // Non-critical hint
+    }
+
     const { text, replyMarkup } = formatReminderMessage({
       dateStr: home.date,
       hourWib: parts.hour,
       groups,
+      needsRevisionCount,
     });
 
     const results = await Promise.allSettled(
@@ -200,6 +232,16 @@ export async function runAttendanceReminder(
     }
     throw err;
   }
+}
+
+async function getSupabaseSnoozedUntil(dateStr: string): Promise<string | null> {
+  const supabase = createAdminClient();
+  const { data } = await supabase
+    .from("attendance_logs")
+    .select("snoozed_until")
+    .eq("date", dateStr)
+    .maybeSingle();
+  return (data as { snoozed_until?: string | null } | null)?.snoozed_until ?? null;
 }
 
 async function getSupabaseLocalSubmitted(dateStr: string): Promise<boolean> {

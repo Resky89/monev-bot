@@ -21,6 +21,20 @@ const telegramUpdateSchema = z.object({
       message_id: z.number(),
       chat: telegramChatSchema,
       text: z.string().optional(),
+      voice: z
+        .object({
+          file_id: z.string(),
+          duration: z.number().optional(),
+          mime_type: z.string().optional(),
+        })
+        .optional(),
+      audio: z
+        .object({
+          file_id: z.string(),
+          duration: z.number().optional(),
+          mime_type: z.string().optional(),
+        })
+        .optional(),
     })
     .optional(),
   callback_query: z
@@ -106,7 +120,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    if (update.message?.text) {
+    if (update.message && (update.message.text || update.message.voice || update.message.audio)) {
       const chatId = update.message.chat.id;
       if (!allowedChatIds.has(chatId)) {
         await sendTelegramMessage(
@@ -116,10 +130,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ ok: true });
       }
 
+      const audioObj = update.message.voice ?? update.message.audio;
       await handleTelegramMessage({
         messageId: update.message.message_id,
         chatId,
-        text: update.message.text,
+        text: update.message.text ?? "",
+        voice: audioObj
+          ? {
+              fileId: audioObj.file_id,
+              mimeType: audioObj.mime_type || "audio/ogg",
+              duration: audioObj.duration,
+            }
+          : undefined,
       });
       return NextResponse.json({ ok: true });
     }

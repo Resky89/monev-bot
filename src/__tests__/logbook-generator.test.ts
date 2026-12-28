@@ -71,7 +71,7 @@ describe("Gemini Natural Logbook Generator (3 Modes & Self-Correction)", () => {
     const mockAi: GenAiClientLike = {
       models: {
         generateContent: async ({ contents }) => {
-          capturedContents = contents;
+          capturedContents = String(contents);
           return {
             text: JSON.stringify({
               activity_log:
@@ -105,7 +105,7 @@ describe("Gemini Natural Logbook Generator (3 Modes & Self-Correction)", () => {
     const mockAi: GenAiClientLike = {
       models: {
         generateContent: async ({ contents }) => {
-          capturedContents = contents;
+          capturedContents = String(contents);
           return {
             text: JSON.stringify({
               activity_log:
