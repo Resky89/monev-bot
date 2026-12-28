@@ -99,4 +99,65 @@ describe("Gemini Natural Logbook Generator (3 Modes & Self-Correction)", () => {
     expect(capturedContents).toContain("KEGIATAN HARI INI (TANPA COMMIT)");
     expect(draft.activity_log).toContain("Kiosk");
   });
+
+  it("mengurutkan commit secara kronologis (paling awal ke paling akhir) pada prompt AI", async () => {
+    let capturedContents = "";
+    const mockAi: GenAiClientLike = {
+      models: {
+        generateContent: async ({ contents }) => {
+          capturedContents = contents;
+          return {
+            text: JSON.stringify({
+              activity_log:
+                "Hari ini saya memulai dengan memperbaiki filter jadwal pada website-azra, lalu melanjutkan integrasi sinkronisasi pengguna pada aplikasi MobileAppDokterAzra.",
+              lesson_learned:
+                "Saya belajar menjaga konsistensi data antar modul dan memastikan perubahan di satu layanan tidak memengaruhi alur pada aplikasi lainnya.",
+              obstacles:
+                "Sempat ada penyesuaian format respons data saat pengujian lintas modul, namun sudah beres setelah dilakukan pengecekan ulang pada kedua layanan.",
+            }),
+          };
+        },
+      },
+    };
+
+    await generateNaturalLogbookDraft(
+      {
+        mode: "COMMIT_ONLY",
+        dateStr: "2026-12-28",
+        commits: [
+          {
+            repoFullName: "Ahmadr127/website-azra",
+            repoAlias: "website-azra",
+            branchesTouched: ["dev"],
+            commits: [
+              {
+                sha: "2222222",
+                shortSha: "2222222",
+                message: "commit kedua siang",
+                committedAtIso: "2026-12-28T06:00:00Z",
+                committedAtWib: "13:00 WIB",
+                branches: ["dev"],
+                changedAreas: [],
+              },
+              {
+                sha: "1111111",
+                shortSha: "1111111",
+                message: "commit pertama pagi",
+                committedAtIso: "2026-12-28T02:00:00Z",
+                committedAtWib: "09:00 WIB",
+                branches: ["dev-resky"],
+                changedAreas: [],
+              },
+            ],
+          },
+        ],
+      },
+      mockAi,
+    );
+
+    const idxPertama = capturedContents.indexOf("commit pertama pagi");
+    const idxKedua = capturedContents.indexOf("commit kedua siang");
+    expect(idxPertama).toBeGreaterThan(-1);
+    expect(idxKedua).toBeGreaterThan(idxPertama);
+  });
 });

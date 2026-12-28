@@ -48,6 +48,7 @@ function buildSystemInstruction(): string {
     "3. Hindari frasa klise AI seperti 'Secara keseluruhan', 'Hal ini memberikan wawasan mendalam', 'Dengan demikian', 'Selain itu, saya juga berhasil mengimplementasikan secara komprehensif'.",
     "4. Gunakan sudut pandang orang pertama ('Hari ini saya...', 'Dari pengerjaan hari ini saya belajar...', 'Sempat ada sedikit kendala waktu...').",
     "5. Jika kendala tidak ada yang berat, ceritakan secara natural penyesuaian teknis atau pengecekan ulang yang perlu ketelitian ekstra (tetap >= 140 karakter).",
+    "6. URUTAN KRONOLOGIS WAJIB: Ceritakan urutan pekerjaan pada activity_log secara berurutan dari commit paling awal hingga paling akhir sesuai jam/waktu commit (kronologis), jangan dibalik atau diacak.",
   ].join("\n");
 }
 
@@ -62,18 +63,35 @@ function buildPrompt(params: GenerateLogbookParams): string {
     (params.mode === "COMMIT_ONLY" || params.mode === "COMMIT_PLUS_EXTRA") &&
     nonEmptyGroups.length > 0
   ) {
-    sections.push("\n--- AKTIVITAS COMMIT GIT HARI INI ---");
-    for (const group of nonEmptyGroups) {
-      sections.push(
-        `Repo: ${group.repoAlias} (${group.repoFullName}) | Branch: ${group.branchesTouched.join(", ")}`,
+    const timeline = nonEmptyGroups
+      .flatMap((group) =>
+        group.commits.map((c) => ({
+          repoAlias: group.repoAlias,
+          repoFullName: group.repoFullName,
+          commit: c,
+        })),
+      )
+      .sort(
+        (a, b) =>
+          new Date(a.commit.committedAtIso).getTime() -
+          new Date(b.commit.committedAtIso).getTime(),
       );
-      for (const c of group.commits) {
-        const areas =
-          c.changedAreas.length > 0
-            ? ` [area: ${c.changedAreas.join(", ")}]`
-            : "";
-        sections.push(`- (${c.committedAtWib}) ${c.message}${areas}`);
-      }
+
+    sections.push(
+      "\n--- URUTAN KRONOLOGIS COMMIT GIT HARI INI (DARI PALING AWAL KE PALING AKHIR) ---",
+    );
+    for (const item of timeline) {
+      const areas =
+        item.commit.changedAreas.length > 0
+          ? ` [area: ${item.commit.changedAreas.join(", ")}]`
+          : "";
+      const branches =
+        item.commit.branches.length > 0
+          ? ` [branch: ${item.commit.branches.join(", ")}]`
+          : "";
+      sections.push(
+        `- (${item.commit.committedAtWib}) [${item.repoAlias}${branches}] ${item.commit.message}${areas}`,
+      );
     }
   }
 
