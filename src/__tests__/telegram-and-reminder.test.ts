@@ -198,5 +198,17 @@ describe("Telegram Bot 3 Mode Preview, Submit Atomic Lock, & Reminder Window", (
     });
     expect(res3.action).toBe("SKIPPED");
     expect(res3.reason).toContain("has_attendance: true");
+
+    // 4. Sudah kirim absensi via bot (submitted_at tercatat) -> SKIPPED langsung
+    server.hasAttendance = false;
+    const res4 = await runAttendanceReminder({
+      now: monday12Wib,
+      chatId: "123",
+      monevClient: client,
+      transport,
+      hasLocalSubmitted: async () => true,
+    });
+    expect(res4.action).toBe("SKIPPED");
+    expect(res4.reason).toContain("Sudah kirim absensi hari ini");
   });
 });

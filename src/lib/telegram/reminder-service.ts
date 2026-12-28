@@ -34,6 +34,7 @@ export interface ReminderDependencies {
   ) => Promise<RepoDailyCommitGroup[]>;
   getLastRemindedAt?: (dateStr: string) => Promise<string | null>;
   markReminded?: (dateStr: string) => Promise<void>;
+  hasLocalSubmitted?: (dateStr: string) => Promise<boolean>;
 }
 
 export async function runAttendanceReminder(
@@ -69,6 +70,22 @@ export async function runAttendanceReminder(
 
   const monevClient = deps.monevClient ?? new MonevClient();
   const transport = deps.transport ?? defaultTelegramTransport;
+
+  // Lapisan 1: Cek catatan lokal (jika sudah kirim absensi live via bot hari ini)
+  const locallySubmitted = deps.hasLocalSubmitted
+    ? await deps.hasLocalSubmitted(parts.dateStr)
+    : deps.monevClient
+      ? false
+      : await getSupabaseLocalSubmitted(parts.dateStr);
+
+  if (locallySubmitted) {
+    return {
+      action: "SKIPPED",
+      reason: "Sudah kirim absensi hari ini melalui bot (attendance_logs).",
+      dateStr: parts.dateStr,
+      hourWib: parts.hour,
+    };
+  }
 
   try {
     const home = await monevClient.getTodayHomeStatus();
@@ -179,6 +196,18 @@ export async function runAttendanceReminder(
     }
     throw err;
   }
+}
+
+async function getSupabaseLocalSubmitted(dateStr: string): Promise<boolean> {
+  const supabase = createAdminClient();
+  const { data } = await supabase
+    .from("attendance_logs")
+    .select("submitted_at, is_dry_run")
+    .eq("date", dateStr)
+    .maybeSingle();
+
+  const row = data as { submitted_at?: string | null; is_dry_run?: boolean } | null;
+  return Boolean(row?.submitted_at) && row?.is_dry_run === false;
 }
 
 async function getSupabaseLastRemindedAt(
