@@ -91,6 +91,7 @@ export interface BotDependencies {
     monevAttendanceId: number | null;
     isDryRun: boolean;
   }) => Promise<void>;
+  hasLocalSubmitted?: (dateStr: string) => Promise<boolean>;
 }
 
 export function createDefaultBotDependencies(): BotDependencies {
@@ -132,7 +133,40 @@ export function createDefaultBotDependencies(): BotDependencies {
         { onConflict: "date" },
       );
     },
+    hasLocalSubmitted: async (dateStr) => {
+      const supabase = createAdminClient();
+      const { data } = await supabase
+        .from("attendance_logs")
+        .select("submitted_at, is_dry_run")
+        .eq("date", dateStr)
+        .maybeSingle();
+      const row = data as {
+        submitted_at?: string | null;
+        is_dry_run?: boolean;
+      } | null;
+      return Boolean(row?.submitted_at) && row?.is_dry_run === false;
+    },
   };
+}
+
+async function isAlreadyAttendedToday(
+  deps: BotDependencies,
+  dateStr: string,
+  homeStatus: MonevHomeStatus | null,
+): Promise<boolean> {
+  if (homeStatus?.has_attendance) return true;
+  if (deps.hasLocalSubmitted) {
+    try {
+      return await deps.hasLocalSubmitted(dateStr);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function formatAlreadyAttendedMessage(dateStr: string): string {
+  return `✅ <b>Anda sudah absen hari ini (${escapeTelegramHtml(formatIndonesianDate(dateStr))}).</b>\nTidak dapat melakukan absensi atau pengajuan izin lagi untuk hari ini.`;
 }
 
 async function safeGetHomeStatus(
@@ -428,11 +462,20 @@ export async function handleTelegramMessage(
 
     if (cmd === "/absen") {
       await sendTelegramTyping(msg.chatId, deps.transport);
-      const [homeStatus, repos] = await Promise.all([
-        safeGetHomeStatus(deps),
-        deps.listRepos(),
-      ]);
+      const homeStatus = await safeGetHomeStatus(deps);
       const dateStr = homeStatus?.date ?? todayWib;
+
+      if (await isAlreadyAttendedToday(deps, dateStr, homeStatus)) {
+        await sendTelegramMessage(
+          msg.chatId,
+          formatAlreadyAttendedMessage(dateStr),
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      const repos = await deps.listRepos();
       const groups = await deps.fetchCommits(repos, dateStr);
       const { text: launcherText, replyMarkup } = formatAbsenLauncherMessage({
         homeStatus,
@@ -452,6 +495,17 @@ export async function handleTelegramMessage(
     if (cmd === "/izin") {
       const home = await safeGetHomeStatus(deps);
       const dateStr = home?.date ?? todayWib;
+
+      if (await isAlreadyAttendedToday(deps, dateStr, home)) {
+        await sendTelegramMessage(
+          msg.chatId,
+          formatAlreadyAttendedMessage(dateStr),
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
       await deps.stateStore.createState({
         chatId: msg.chatId,
         step: "AWAITING_LEAVE_REASON",
@@ -752,6 +806,24 @@ export async function handleTelegramCallback(
   if (action === "mode" && parts[1]) {
     const mode = parts[1] as Exclude<AttendanceMode, "ON_LEAVE">;
     const dateStr = parts[2] || getJakartaDateParts().dateStr;
+    const home = await safeGetHomeStatus(deps);
+    if (await isAlreadyAttendedToday(deps, dateStr, home)) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Anda sudah absen hari ini.",
+        true,
+        deps.transport,
+      );
+      await editTelegramMessage(
+        cb.chatId,
+        cb.messageId,
+        formatAlreadyAttendedMessage(dateStr),
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+
     await answerTelegramCallback(
       cb.callbackQueryId,
       "Memproses...",
@@ -994,6 +1066,19 @@ export async function handleTelegramCallback(
     );
 
     try {
+      const home = await safeGetHomeStatus(deps);
+      if (await isAlreadyAttendedToday(deps, claimed.targetDate, home)) {
+        await deps.stateStore.updateState(claimed.id, { step: "CANCELLED" });
+        await editTelegramMessage(
+          cb.chatId,
+          cb.messageId,
+          formatAlreadyAttendedMessage(claimed.targetDate),
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
       if (claimed.mode === "ON_LEAVE" && claimed.draftPayload?.leaveReason) {
         const session = await deps.sessionStore.getSession();
         const participantId =

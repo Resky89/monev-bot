@@ -211,4 +211,59 @@ describe("Telegram Bot 3 Mode Preview, Submit Atomic Lock, & Reminder Window", (
     expect(res4.action).toBe("SKIPPED");
     expect(res4.reason).toContain("Sudah kirim absensi hari ini");
   });
+
+  it("memblokir /absen dan /izin jika user sudah absen hari ini (has_attendance: true)", async () => {
+    const server = new MockMonevServer({ initialHasAttendance: true });
+    const token = server.issueJwt(21600);
+    server.activeAccessTokens.add(token);
+
+    const sessionStore = new InMemoryMonevSessionStore({
+      accessToken: token,
+      sessionStatus: "ACTIVE",
+    });
+    const stateStore = new InMemoryPendingStateStore();
+    const { calls, transport } = createSpyTransport();
+    const monevClient = new MonevClient({
+      store: sessionStore,
+      fetchImpl: server.createFetch(),
+      config: { dryRun: false },
+    });
+
+    const deps: BotDependencies = {
+      sessionStore,
+      stateStore,
+      monevClient,
+      transport,
+      listRepos: async () => [],
+      addRepo: async () => {
+        throw new Error("unused");
+      },
+      toggleRepo: async () => null,
+      deleteRepo: async () => null,
+      verifyRepo: async () => ({ ok: true, fullName: "a/b" }),
+      fetchCommits: async () => [],
+      generateDraft: async () => ({
+        activity_log: "",
+        lesson_learned: "",
+        obstacles: "",
+      }),
+      recordAttendanceLog: async () => {},
+      hasLocalSubmitted: async () => false,
+    };
+
+    await handleTelegramMessage(
+      { messageId: 10, chatId: "123", text: "/absen" },
+      deps,
+    );
+    await handleTelegramMessage(
+      { messageId: 11, chatId: "123", text: "/izin" },
+      deps,
+    );
+
+    const messages = calls.filter((c) => c.method === "sendMessage");
+    expect(messages).toHaveLength(2);
+    expect(String(messages[0].body.text)).toContain("sudah absen hari ini");
+    expect(messages[0].body.reply_markup).toBeUndefined();
+    expect(String(messages[1].body.text)).toContain("sudah absen hari ini");
+  });
 });
