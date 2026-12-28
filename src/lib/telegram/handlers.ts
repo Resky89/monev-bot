@@ -1,0 +1,1084 @@
+import { parseOAuthCallbackUrl, parseSessionOrCurlInput } from "@/domain/curl-session-parser";
+import { formatIndonesianDate, getJakartaDateParts } from "@/domain/jakarta-time";
+import { validateLeaveDraft } from "@/domain/logbook-rules";
+import type {
+  AttendanceMode,
+  MonevDailyLogRecord,
+  MonevHomeStatus,
+  RepoDailyCommitGroup,
+  TrackedRepo,
+} from "@/domain/types";
+import { generateNaturalLogbookDraft } from "@/lib/gemini/logbook-generator";
+import {
+  fetchTodayCommitsAcrossRepos,
+  parseGitHubRepoIdentifier,
+  verifyGitHubRepoAccess,
+} from "@/lib/github/commit-reader";
+import {
+  addTrackedRepo,
+  deleteTrackedRepoByIdOrAlias,
+  listTrackedRepos,
+  updateTrackedRepo,
+} from "@/lib/github/repo-store";
+import { getDefaultMonevConfig, MonevClient } from "@/lib/monev/client";
+import {
+  exchangeMonevSsoCallback,
+  performAutomatedMonevLogin,
+} from "@/lib/monev/oauth-login";
+import {
+  type MonevSessionStore,
+  SupabaseMonevSessionStore,
+} from "@/lib/monev/session-repo";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  answerTelegramCallback,
+  defaultTelegramTransport,
+  deleteTelegramMessage,
+  editTelegramMessage,
+  escapeTelegramHtml,
+  sendTelegramMessage,
+  sendTelegramTyping,
+  setTelegramCommands,
+  type TelegramApiTransport,
+} from "./client";
+import {
+  formatAbsenLauncherMessage,
+  formatCommitsSummary,
+  formatHelpMessage,
+  formatPreviewMessage,
+  formatRepoListMessage,
+  MONEV_BOT_COMMANDS,
+} from "./formatters";
+import {
+  type PendingStateStore,
+  SupabasePendingStateStore,
+} from "./state-store";
+
+export interface IncomingTelegramMessage {
+  messageId: number;
+  chatId: string;
+  text: string;
+}
+
+export interface IncomingTelegramCallback {
+  callbackQueryId: string;
+  chatId: string;
+  messageId: number;
+  data: string;
+}
+
+export interface BotDependencies {
+  sessionStore: MonevSessionStore;
+  stateStore: PendingStateStore;
+  monevClient: MonevClient;
+  transport: TelegramApiTransport;
+  listRepos: () => Promise<TrackedRepo[]>;
+  addRepo: (input: { repo: string; alias?: string }) => Promise<TrackedRepo>;
+  toggleRepo: (id: string, isActive: boolean) => Promise<TrackedRepo | null>;
+  deleteRepo: (idOrAlias: string) => Promise<TrackedRepo | null>;
+  verifyRepo: (owner: string, name: string) => Promise<{ ok: true; fullName: string } | { ok: false; message: string }>;
+  fetchCommits: (repos: TrackedRepo[], dateStr: string) => Promise<RepoDailyCommitGroup[]>;
+  generateDraft: typeof generateNaturalLogbookDraft;
+  recordAttendanceLog: (entry: {
+    date: string;
+    mode: AttendanceMode;
+    status: "PRESENT" | "ON_LEAVE";
+    reposUsed: string[];
+    activityLog?: string;
+    lessonLearned?: string;
+    obstacles?: string;
+    leaveReason?: string;
+    monevAttendanceId: number | null;
+    isDryRun: boolean;
+  }) => Promise<void>;
+}
+
+export function createDefaultBotDependencies(): BotDependencies {
+  const sessionStore = new SupabaseMonevSessionStore();
+  const monevClient = new MonevClient({ store: sessionStore });
+
+  return {
+    sessionStore,
+    stateStore: new SupabasePendingStateStore(),
+    monevClient,
+    transport: defaultTelegramTransport,
+    listRepos: listTrackedRepos,
+    addRepo: addTrackedRepo,
+    toggleRepo: (id, isActive) => updateTrackedRepo(id, { isActive }),
+    deleteRepo: deleteTrackedRepoByIdOrAlias,
+    verifyRepo: (owner, name) => verifyGitHubRepoAccess({ owner, name }),
+    fetchCommits: async (repos, dateStr) => {
+      const res = await fetchTodayCommitsAcrossRepos({ repos, dateStr });
+      return res.groups;
+    },
+    generateDraft: generateNaturalLogbookDraft,
+    recordAttendanceLog: async (entry) => {
+      const supabase = createAdminClient();
+      await supabase.from("attendance_logs").upsert(
+        {
+          date: entry.date,
+          mode: entry.mode,
+          status: entry.status,
+          repos_used: entry.reposUsed,
+          activity_log: entry.activityLog ?? null,
+          lesson_learned: entry.lessonLearned ?? null,
+          obstacles: entry.obstacles ?? null,
+          leave_reason: entry.leaveReason ?? null,
+          monev_attendance_id: entry.monevAttendanceId,
+          is_dry_run: entry.isDryRun,
+          submitted_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "date" },
+      );
+    },
+  };
+}
+
+async function safeGetHomeStatus(
+  deps: BotDependencies,
+): Promise<MonevHomeStatus | null> {
+  try {
+    return await deps.monevClient.getTodayHomeStatus();
+  } catch {
+    return null;
+  }
+}
+
+async function safeGetRecentLogs(
+  deps: BotDependencies,
+  dateStr: string,
+): Promise<MonevDailyLogRecord[]> {
+  try {
+    const session = await deps.sessionStore.getSession();
+    const participantId =
+      session.participantId ??
+      (await deps.monevClient.getParticipantProfile()).id;
+    const monthStart = `${dateStr.slice(0, 7)}-01`;
+    const logs = await deps.monevClient.getRecentDailyLogs(
+      participantId,
+      monthStart,
+    );
+    return logs.filter(
+      (l) => l.state === "APPROVED" || l.state === "SUBMITTED",
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function handleLoginCredentialsExecution(params: {
+  chatId: string;
+  username: string;
+  password: string;
+  stateId: string;
+  deps: BotDependencies;
+}) {
+  const { chatId, username, password, stateId, deps } = params;
+  const config = getDefaultMonevConfig();
+
+  await sendTelegramTyping(chatId, deps.transport);
+  const result = await performAutomatedMonevLogin({
+    username,
+    password,
+    config,
+  });
+
+  if (result.status === "SUCCESS") {
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    await deps.sessionStore.saveSession({
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+      cookieJar: result.cookieJar,
+      frontendBuildId: result.frontendBuildId,
+      credentials: { username, password },
+      accessTokenUpdatedAt: new Date().toISOString(),
+      refreshTokenExpiresAt: new Date(Date.now() + thirtyDaysMs).toISOString(),
+      sessionStatus: "ACTIVE",
+    });
+
+    let profileLine = "";
+    try {
+      const profile = await deps.monevClient.getParticipantProfile();
+      profileLine = `\nPeserta: <b>${escapeTelegramHtml(profile.name)}</b> (${escapeTelegramHtml(profile.internship_company ?? "-")})`;
+    } catch {
+      // ignore
+    }
+
+    await deps.stateStore.updateState(stateId, { step: "SUBMITTED" });
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>Login MagangHub Berhasil!</b>${profileLine}\nSesi khusus bot aktif dan akan diperpanjang otomatis tiap refresh.`,
+      undefined,
+      deps.transport,
+    );
+    return;
+  }
+
+  if (result.status === "NEEDS_BROWSER_CALLBACK") {
+    await deps.sessionStore.saveSession({
+      oauthStateCookie: result.oauthStateCookie,
+      cookieJar: result.cookieJar,
+    });
+    await deps.stateStore.updateState(stateId, {
+      step: "AWAITING_BROWSER_CALLBACK",
+      draftPayload: { oauthAuthorizeUrl: result.authorizeUrl },
+    });
+
+    await sendTelegramMessage(
+      chatId,
+      [
+        "⚠️ <b>Verifikasi Browser Diperlukan</b>",
+        escapeTelegramHtml(result.reason),
+        "",
+        "1. Tekan tombol <b>Login Resmi SIAPkerja</b> di bawah.",
+        "2. Setelah login berhasil, salin URL halaman callback (atau cURL) lalu kirim ke chat ini.",
+      ].join("\n"),
+      {
+        inline_keyboard: [
+          [{ text: "🔐 Login Resmi SIAPkerja", url: result.authorizeUrl }],
+        ],
+      },
+      deps.transport,
+    );
+    return;
+  }
+
+  await deps.stateStore.updateState(stateId, { step: "CANCELLED" });
+  await sendTelegramMessage(
+    chatId,
+    `❌ Login gagal: ${escapeTelegramHtml(result.reason)}\nKetik /login untuk mencoba lagi.`,
+    undefined,
+    deps.transport,
+  );
+}
+
+export async function handleTelegramMessage(
+  msg: IncomingTelegramMessage,
+  deps: BotDependencies = createDefaultBotDependencies(),
+): Promise<void> {
+  const text = msg.text.trim();
+  const todayWib = getJakartaDateParts().dateStr;
+
+  // 1. Cek perintah slash command
+  if (text.startsWith("/")) {
+    const [rawCmd, ...restArgs] = text.split(/\s+/);
+    const cmd = rawCmd.toLowerCase().split("@")[0];
+    const argStr = restArgs.join(" ").trim();
+
+    if (cmd === "/start" || cmd === "/help") {
+      await setTelegramCommands(MONEV_BOT_COMMANDS, deps.transport).catch(() => {});
+      await sendTelegramMessage(
+        msg.chatId,
+        formatHelpMessage(),
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+
+    if (cmd === "/login" || cmd === "/sesi") {
+      const envUser =
+        process.env.MONEV_EMAIL?.trim() || process.env.MONEV_USERNAME?.trim();
+      const envPass = process.env.MONEV_PASSWORD?.trim();
+      if (envUser && envPass && !argStr) {
+        const st = await deps.stateStore.createState({
+          chatId: msg.chatId,
+          step: "AWAITING_LOGIN_PASSWORD",
+          mode: "AUTH",
+          targetDate: todayWib,
+        });
+        await handleLoginCredentialsExecution({
+          chatId: msg.chatId,
+          username: envUser,
+          password: envPass,
+          stateId: st.id,
+          deps,
+        });
+        return;
+      }
+
+      await deps.stateStore.createState({
+        chatId: msg.chatId,
+        step: "AWAITING_LOGIN_USERNAME",
+        mode: "AUTH",
+        targetDate: todayWib,
+      });
+
+      await sendTelegramMessage(
+        msg.chatId,
+        [
+          "<b>Login Otomatis SIAPkerja / MagangHub</b>",
+          "Silakan kirim <b>Email atau No. HP</b> akun SIAPkerja Anda.",
+          "<i>(Atau Anda bisa langsung tempel URL callback / Copy as cURL di sini).</i>",
+        ].join("\n"),
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+
+    if (cmd === "/status") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      const session = await deps.sessionStore.getSession();
+      const home = await safeGetHomeStatus(deps);
+
+      if (!home) {
+        await sendTelegramMessage(
+          msg.chatId,
+          `Status Sesi: <b>${session.sessionStatus}</b>\nBot belum terhubung ke MagangHub. Ketik /login untuk masuk.`,
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      const statusText = home.has_attendance
+        ? "✅ Sudah Absen Hari Ini"
+        : home.is_holiday || home.is_scheduled_off_day
+          ? `🏖️ Hari Libur (${escapeTelegramHtml(home.holiday?.name ?? "Jadwal Libur")})`
+          : "⏳ Belum Absen Hari Ini";
+
+      await sendTelegramMessage(
+        msg.chatId,
+        [
+          `<b>Status MagangHub (${escapeTelegramHtml(formatIndonesianDate(home.date))})</b>`,
+          `Kehadiran: <b>${statusText}</b>`,
+          `Peserta: <b>${escapeTelegramHtml(session.participantName ?? "-")}</b>`,
+          `Instansi: ${escapeTelegramHtml(session.companyName ?? "-")}`,
+          `Sesi Bot: <b>${session.sessionStatus}</b>`,
+          `Mode Dry-Run: <b>${deps.monevClient.isDryRun ? "AKTIF (Aman)" : "LIVE"}</b>`,
+        ].join("\n"),
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+
+    if (cmd === "/repo") {
+      const subParts = argStr.split(/\s+/).filter(Boolean);
+      const subCmd = subParts[0]?.toLowerCase();
+
+      if (subCmd === "tambah" && subParts[1]) {
+        const parsed = parseGitHubRepoIdentifier(subParts[1]);
+        if (!parsed) {
+          await sendTelegramMessage(
+            msg.chatId,
+            "Format salah. Contoh: <code>/repo tambah Ahmadr127/website-azra website-azra</code>",
+            undefined,
+            deps.transport,
+          );
+          return;
+        }
+        await sendTelegramTyping(msg.chatId, deps.transport);
+        const check = await deps.verifyRepo(parsed.owner, parsed.name);
+        if (!check.ok) {
+          await sendTelegramMessage(
+            msg.chatId,
+            `❌ ${escapeTelegramHtml(check.message)}`,
+            undefined,
+            deps.transport,
+          );
+          return;
+        }
+        const added = await deps.addRepo({
+          repo: check.fullName,
+          alias: subParts[2] ?? parsed.name,
+        });
+        await sendTelegramMessage(
+          msg.chatId,
+          `✅ Repository <b>${escapeTelegramHtml(added.alias)}</b> (<code>${escapeTelegramHtml(added.fullName)}</code>) berhasil ditambahkan!`,
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      if (subCmd === "hapus" && subParts[1]) {
+        const deleted = await deps.deleteRepo(subParts[1]);
+        await sendTelegramMessage(
+          msg.chatId,
+          deleted
+            ? `🗑️ Repository <b>${escapeTelegramHtml(deleted.alias)}</b> berhasil dihapus.`
+            : `Repository <b>${escapeTelegramHtml(subParts[1])}</b> tidak ditemukan.`,
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      const repos = await deps.listRepos();
+      const { text: repoText, replyMarkup } = formatRepoListMessage(repos);
+      await sendTelegramMessage(msg.chatId, repoText, replyMarkup, deps.transport);
+      return;
+    }
+
+    if (cmd === "/commits") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      const repos = await deps.listRepos();
+      const groups = await deps.fetchCommits(repos, todayWib);
+      await sendTelegramMessage(
+        msg.chatId,
+        formatCommitsSummary(todayWib, groups),
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+
+    if (cmd === "/absen") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      const [homeStatus, repos] = await Promise.all([
+        safeGetHomeStatus(deps),
+        deps.listRepos(),
+      ]);
+      const dateStr = homeStatus?.date ?? todayWib;
+      const groups = await deps.fetchCommits(repos, dateStr);
+      const { text: launcherText, replyMarkup } = formatAbsenLauncherMessage({
+        homeStatus,
+        dateStr,
+        groups,
+        dryRun: deps.monevClient.isDryRun,
+      });
+      await sendTelegramMessage(
+        msg.chatId,
+        launcherText,
+        replyMarkup,
+        deps.transport,
+      );
+      return;
+    }
+
+    if (cmd === "/izin") {
+      const home = await safeGetHomeStatus(deps);
+      const dateStr = home?.date ?? todayWib;
+      await deps.stateStore.createState({
+        chatId: msg.chatId,
+        step: "AWAITING_LEAVE_REASON",
+        mode: "ON_LEAVE",
+        targetDate: dateStr,
+      });
+      await sendTelegramMessage(
+        msg.chatId,
+        "Silakan ketik alasan izin/sakit Anda (minimal 100 karakter) untuk pengajuan <code>ON_LEAVE</code>:",
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+  }
+
+  // 2. Tangani input teks lanjutan dari state percakapan aktif
+  const activeState = await deps.stateStore.getLatestActiveForChat(msg.chatId);
+  if (!activeState) {
+    await sendTelegramMessage(
+      msg.chatId,
+      "Ketik /absen untuk mulai absensi, /commits untuk cek commit hari ini, atau /help untuk panduan.",
+      undefined,
+      deps.transport,
+    );
+    return;
+  }
+
+  // A. Input cURL atau URL callback pada state AUTH
+  if (
+    activeState.mode === "AUTH" &&
+    (activeState.step === "AWAITING_BROWSER_CALLBACK" ||
+      activeState.step === "AWAITING_LOGIN_USERNAME")
+  ) {
+    const parsedSession = parseSessionOrCurlInput(text);
+    if (parsedSession.oauthCallbackParams) {
+      const session = await deps.sessionStore.getSession();
+      const cookieJar = { ...session.cookieJar };
+      if (session.oauthStateCookie && !cookieJar.monev_oauth_state) {
+        cookieJar.monev_oauth_state = session.oauthStateCookie;
+      }
+
+      try {
+        const exchanged = await exchangeMonevSsoCallback({
+          code: parsedSession.oauthCallbackParams.code,
+          state: parsedSession.oauthCallbackParams.state,
+          cookieJar,
+          config: getDefaultMonevConfig(),
+        });
+        const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+        await deps.sessionStore.saveSession({
+          accessToken: exchanged.accessToken,
+          refreshToken: exchanged.refreshToken,
+          cookieJar: exchanged.cookieJar,
+          accessTokenUpdatedAt: new Date().toISOString(),
+          refreshTokenExpiresAt: new Date(Date.now() + thirtyDaysMs).toISOString(),
+          sessionStatus: "ACTIVE",
+        });
+        await deps.stateStore.updateState(activeState.id, { step: "SUBMITTED" });
+        await deleteTelegramMessage(msg.chatId, msg.messageId, deps.transport);
+        await sendTelegramMessage(
+          msg.chatId,
+          "✅ Sesi OAuth MagangHub berhasil dihubungkan & dienkripsi!",
+          undefined,
+          deps.transport,
+        );
+        return;
+      } catch (err) {
+        await sendTelegramMessage(
+          msg.chatId,
+          `❌ Gagal menukar kode callback: ${escapeTelegramHtml(err instanceof Error ? err.message : "unknown")}`,
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+    }
+
+    if (parsedSession.accessToken && parsedSession.refreshToken) {
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      await deps.sessionStore.saveSession({
+        accessToken: parsedSession.accessToken,
+        refreshToken: parsedSession.refreshToken,
+        cookieJar: parsedSession.cookieJar,
+        frontendBuildId: parsedSession.frontendBuildId,
+        accessTokenUpdatedAt: new Date().toISOString(),
+        refreshTokenExpiresAt: new Date(Date.now() + thirtyDaysMs).toISOString(),
+        sessionStatus: "ACTIVE",
+      });
+      await deps.stateStore.updateState(activeState.id, { step: "SUBMITTED" });
+      await deleteTelegramMessage(msg.chatId, msg.messageId, deps.transport);
+      await sendTelegramMessage(
+        msg.chatId,
+        "✅ Sesi cURL MagangHub berhasil disimpan & pesan asli sudah dihapus demi keamanan.",
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+  }
+
+  if (activeState.step === "AWAITING_LOGIN_USERNAME") {
+    await deps.stateStore.updateState(activeState.id, {
+      step: "AWAITING_LOGIN_PASSWORD",
+      draftPayload: { loginUsername: text },
+    });
+    await deleteTelegramMessage(msg.chatId, msg.messageId, deps.transport);
+    await sendTelegramMessage(
+      msg.chatId,
+      "Sekarang kirim <b>Password</b> SIAPkerja Anda (pesan akan langsung dihapus otomatis setelah diterima):",
+      undefined,
+      deps.transport,
+    );
+    return;
+  }
+
+  if (activeState.step === "AWAITING_LOGIN_PASSWORD") {
+    const username = activeState.draftPayload?.loginUsername ?? "";
+    await deleteTelegramMessage(msg.chatId, msg.messageId, deps.transport);
+    await handleLoginCredentialsExecution({
+      chatId: msg.chatId,
+      username,
+      password: text,
+      stateId: activeState.id,
+      deps,
+    });
+    return;
+  }
+
+  // B. Input kegiatan Mode 2 (Commit + Kegiatan Lain) atau Mode 3 (Tanpa Commit)
+  if (
+    activeState.step === "AWAITING_EXTRA_NOTES" ||
+    activeState.step === "AWAITING_MANUAL_NOTES"
+  ) {
+    await sendTelegramTyping(msg.chatId, deps.transport);
+    const recentLogs = await safeGetRecentLogs(deps, activeState.targetDate);
+    const mode =
+      activeState.step === "AWAITING_MANUAL_NOTES"
+        ? "MANUAL_ONLY"
+        : "COMMIT_PLUS_EXTRA";
+
+    const draft = await deps.generateDraft({
+      mode,
+      dateStr: activeState.targetDate,
+      commits: activeState.commitsSnapshot,
+      extraNotes: text,
+      recentLogs,
+    });
+
+    const updated = await deps.stateStore.updateState(activeState.id, {
+      step: "PENDING_APPROVAL",
+      userNotes: text,
+      draftPayload: { logbook: draft },
+    });
+
+    if (!updated) return;
+    const { text: previewText, replyMarkup } = formatPreviewMessage({
+      stateId: updated.id,
+      dateStr: updated.targetDate,
+      mode,
+      draft,
+      reposUsed: updated.selectedRepos,
+      dryRun: deps.monevClient.isDryRun,
+    });
+    await sendTelegramMessage(
+      msg.chatId,
+      previewText,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
+  // C. Input revisi via chat
+  if (activeState.step === "AWAITING_REVISION_PROMPT") {
+    await sendTelegramTyping(msg.chatId, deps.transport);
+    const mode =
+      activeState.mode === "AUTH" || activeState.mode === "ON_LEAVE"
+        ? "COMMIT_ONLY"
+        : activeState.mode;
+    const draft = await deps.generateDraft({
+      mode,
+      dateStr: activeState.targetDate,
+      commits: activeState.commitsSnapshot,
+      extraNotes: activeState.userNotes,
+      previousDraft: activeState.draftPayload?.logbook,
+      revisionInstruction: text,
+    });
+
+    const updated = await deps.stateStore.updateState(activeState.id, {
+      step: "PENDING_APPROVAL",
+      draftPayload: { logbook: draft },
+    });
+
+    if (!updated) return;
+    const { text: previewText, replyMarkup } = formatPreviewMessage({
+      stateId: updated.id,
+      dateStr: updated.targetDate,
+      mode,
+      draft,
+      reposUsed: updated.selectedRepos,
+      dryRun: deps.monevClient.isDryRun,
+    });
+    await sendTelegramMessage(
+      msg.chatId,
+      previewText,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
+  // D. Input alasan izin/sakit (ON_LEAVE)
+  if (activeState.step === "AWAITING_LEAVE_REASON") {
+    const check = validateLeaveDraft({ leave_reason: text });
+    if (!check.valid) {
+      await sendTelegramMessage(
+        msg.chatId,
+        `⚠️ ${escapeTelegramHtml(check.error ?? "Alasan minimal 100 karakter.")}\nSilakan ketik ulang dengan lebih lengkap.`,
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+
+    const updated = await deps.stateStore.updateState(activeState.id, {
+      step: "PENDING_APPROVAL",
+      draftPayload: { leaveReason: text },
+    });
+    if (!updated) return;
+
+    await sendTelegramMessage(
+      msg.chatId,
+      [
+        `<b>Preview Izin (${escapeTelegramHtml(formatIndonesianDate(updated.targetDate))})</b>`,
+        `Status: <b>Tidak Hadir Dengan Keterangan (ON_LEAVE)</b>`,
+        `Alasan (${text.length} kar):`,
+        escapeTelegramHtml(text),
+      ].join("\n"),
+      {
+        inline_keyboard: [
+          [
+            {
+              text: deps.monevClient.isDryRun
+                ? "🧪 Simulasi Kirim Izin (Dry-Run)"
+                : "✅ Kirim Izin ke MagangHub",
+              callback_data: `sub:${updated.id}`,
+            },
+          ],
+          [{ text: "❌ Batal", callback_data: `can:${updated.id}` }],
+        ],
+      },
+      deps.transport,
+    );
+  }
+}
+
+export async function handleTelegramCallback(
+  cb: IncomingTelegramCallback,
+  deps: BotDependencies = createDefaultBotDependencies(),
+): Promise<void> {
+  const parts = cb.data.split(":");
+  const action = parts[0];
+
+  // 1. Toggle aktif/nonaktif repo
+  if (action === "repotog" && parts[1]) {
+    const repos = await deps.listRepos();
+    const target = repos.find((r) => r.id === parts[1]);
+    if (!target) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Repository tidak ditemukan.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+    await deps.toggleRepo(target.id, !target.isActive);
+    const updatedRepos = await deps.listRepos();
+    const { text, replyMarkup } = formatRepoListMessage(updatedRepos);
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      `${target.alias} ${!target.isActive ? "diaktifkan" : "dinonaktifkan"}`,
+      false,
+      deps.transport,
+    );
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
+  // 2. Pilih salah satu dari 3 mode absensi
+  if (action === "mode" && parts[1]) {
+    const mode = parts[1] as Exclude<AttendanceMode, "ON_LEAVE">;
+    const dateStr = parts[2] || getJakartaDateParts().dateStr;
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      "Memproses...",
+      false,
+      deps.transport,
+    );
+
+    const repos = await deps.listRepos();
+    const groups =
+      mode === "MANUAL_ONLY" ? [] : await deps.fetchCommits(repos, dateStr);
+    const reposWithCommits = groups
+      .filter((g) => g.commits.length > 0)
+      .map((g) => g.repoAlias);
+
+    if (mode === "COMMIT_ONLY") {
+      if (reposWithCommits.length === 0) {
+        await sendTelegramMessage(
+          cb.chatId,
+          "Belum ada commit hari ini di repo aktif. Pilih <b>Mode 3 (Kegiatan Tanpa Commit)</b> atau <b>Mode 2</b>.",
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      const recentLogs = await safeGetRecentLogs(deps, dateStr);
+      const draft = await deps.generateDraft({
+        mode: "COMMIT_ONLY",
+        dateStr,
+        commits: groups,
+        recentLogs,
+      });
+
+      const state = await deps.stateStore.createState({
+        chatId: cb.chatId,
+        step: "PENDING_APPROVAL",
+        mode: "COMMIT_ONLY",
+        targetDate: dateStr,
+        selectedRepos: reposWithCommits,
+        commitsSnapshot: groups,
+        draftPayload: { logbook: draft },
+      });
+
+      const { text, replyMarkup } = formatPreviewMessage({
+        stateId: state.id,
+        dateStr,
+        mode: "COMMIT_ONLY",
+        draft,
+        reposUsed: reposWithCommits,
+        dryRun: deps.monevClient.isDryRun,
+      });
+      await editTelegramMessage(
+        cb.chatId,
+        cb.messageId,
+        text,
+        replyMarkup,
+        deps.transport,
+      );
+      return;
+    }
+
+    if (mode === "COMMIT_PLUS_EXTRA") {
+      await deps.stateStore.createState({
+        chatId: cb.chatId,
+        step: "AWAITING_EXTRA_NOTES",
+        mode: "COMMIT_PLUS_EXTRA",
+        targetDate: dateStr,
+        selectedRepos: reposWithCommits,
+        commitsSnapshot: groups,
+      });
+      await sendTelegramMessage(
+        cb.chatId,
+        "Baik! Ketik <b>kegiatan tambahan di luar commit</b> hari ini (misal: <i>diskusi revisi UI dengan manajer dan testing tampilan mobile</i>):",
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+
+    if (mode === "MANUAL_ONLY") {
+      await deps.stateStore.createState({
+        chatId: cb.chatId,
+        step: "AWAITING_MANUAL_NOTES",
+        mode: "MANUAL_ONLY",
+        targetDate: dateStr,
+        selectedRepos: [],
+        commitsSnapshot: [],
+      });
+      await sendTelegramMessage(
+        cb.chatId,
+        "Baik! Ketik <b>kegiatan Anda hari ini (tanpa commit)</b> (misal: <i>melanjutkan desain kiosk lobi RS Azra di FigCraft dan merapikan komponen header</i>):",
+        undefined,
+        deps.transport,
+      );
+      return;
+    }
+  }
+
+  // 3. Toggle tap-to-copy pada preview
+  if (action === "cpy" && parts[1]) {
+    const state = await deps.stateStore.getById(parts[1]);
+    if (!state || state.step !== "PENDING_APPROVAL" || !state.draftPayload?.logbook) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Draft sudah berakhir.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+    const tapToCopy = parts[2] === "1";
+    await answerTelegramCallback(cb.callbackQueryId, undefined, false, deps.transport);
+    const mode =
+      state.mode === "AUTH" || state.mode === "ON_LEAVE"
+        ? "COMMIT_ONLY"
+        : state.mode;
+    const { text, replyMarkup } = formatPreviewMessage({
+      stateId: state.id,
+      dateStr: state.targetDate,
+      mode,
+      draft: state.draftPayload.logbook,
+      reposUsed: state.selectedRepos,
+      dryRun: deps.monevClient.isDryRun,
+      tapToCopy,
+    });
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
+  // 4. Minta revisi via chat
+  if (action === "rev" && parts[1]) {
+    const state = await deps.stateStore.getById(parts[1]);
+    if (!state || state.step !== "PENDING_APPROVAL") {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Draft sudah berakhir.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+    await deps.stateStore.updateState(state.id, {
+      step: "AWAITING_REVISION_PROMPT",
+    });
+    await answerTelegramCallback(cb.callbackQueryId, undefined, false, deps.transport);
+    await sendTelegramMessage(
+      cb.chatId,
+      "Ketik instruksi revisi Anda (contoh: <i>bagian kendala sebutkan soal penyesuaian responsive mobile</i>):",
+      undefined,
+      deps.transport,
+    );
+    return;
+  }
+
+  // 5. Generate ulang
+  if (action === "reg" && parts[1]) {
+    const state = await deps.stateStore.getById(parts[1]);
+    if (!state || state.step !== "PENDING_APPROVAL") {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Draft sudah berakhir.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      "Menyusun ulang...",
+      false,
+      deps.transport,
+    );
+    const mode =
+      state.mode === "AUTH" || state.mode === "ON_LEAVE"
+        ? "COMMIT_ONLY"
+        : state.mode;
+    const draft = await deps.generateDraft({
+      mode,
+      dateStr: state.targetDate,
+      commits: state.commitsSnapshot,
+      extraNotes: state.userNotes,
+    });
+    await deps.stateStore.updateState(state.id, { draftPayload: { logbook: draft } });
+    const { text, replyMarkup } = formatPreviewMessage({
+      stateId: state.id,
+      dateStr: state.targetDate,
+      mode,
+      draft,
+      reposUsed: state.selectedRepos,
+      dryRun: deps.monevClient.isDryRun,
+    });
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
+  // 6. Batal
+  if (action === "can" && parts[1]) {
+    await deps.stateStore.updateState(parts[1], { step: "CANCELLED" });
+    await answerTelegramCallback(cb.callbackQueryId, "Dibatalkan", false, deps.transport);
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      "<i>Pengisian absensi dibatalkan. Tidak ada data yang dikirim ke MagangHub.</i>",
+      undefined,
+      deps.transport,
+    );
+    return;
+  }
+
+  // 7. Submit (atomic claim anti double-submit!)
+  if (action === "sub" && parts[1]) {
+    const claimed = await deps.stateStore.claimForSubmit(parts[1]);
+    if (!claimed) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Draft sudah diproses atau kedaluwarsa.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      deps.monevClient.isDryRun ? "Menjalankan simulasi..." : "Mengirim ke MagangHub...",
+      false,
+      deps.transport,
+    );
+
+    try {
+      if (claimed.mode === "ON_LEAVE" && claimed.draftPayload?.leaveReason) {
+        const session = await deps.sessionStore.getSession();
+        const participantId =
+          session.participantId ??
+          (await deps.monevClient.getParticipantProfile()).id;
+
+        const res = await deps.monevClient.submitLeaveAttendance({
+          date: claimed.targetDate,
+          leave_reason: claimed.draftPayload.leaveReason,
+          participant_id: participantId,
+        });
+
+        await deps.stateStore.updateState(claimed.id, { step: "SUBMITTED" });
+        await deps.recordAttendanceLog({
+          date: claimed.targetDate,
+          mode: "ON_LEAVE",
+          status: "ON_LEAVE",
+          reposUsed: [],
+          leaveReason: claimed.draftPayload.leaveReason,
+          monevAttendanceId: res.attendanceId,
+          isDryRun: res.dryRun,
+        });
+
+        await editTelegramMessage(
+          cb.chatId,
+          cb.messageId,
+          res.dryRun
+            ? `🧪 <b>Simulasi Izin Berhasil (Dry-Run)</b>\nTanggal: ${claimed.targetDate}\n<i>Tidak ada data yang dikirim ke server Kemnaker.</i>`
+            : `✅ <b>Laporan Izin Berhasil Terkirim ke MagangHub!</b>\nTanggal: ${claimed.targetDate}`,
+          undefined,
+          deps.transport,
+        );
+        return;
+      }
+
+      const logbook = claimed.draftPayload?.logbook;
+      if (!logbook) {
+        throw new Error("Draft logbook tidak ditemukan.");
+      }
+
+      const session = await deps.sessionStore.getSession();
+      const res = await deps.monevClient.submitPresentWithDailyLog({
+        date: claimed.targetDate,
+        activity_log: logbook.activity_log,
+        lesson_learned: logbook.lesson_learned,
+        obstacles: logbook.obstacles,
+        latitude: session.defaultLatitude,
+        longitude: session.defaultLongitude,
+      });
+
+      await deps.stateStore.updateState(claimed.id, { step: "SUBMITTED" });
+      await deps.recordAttendanceLog({
+        date: claimed.targetDate,
+        mode: claimed.mode === "AUTH" ? "COMMIT_ONLY" : claimed.mode,
+        status: "PRESENT",
+        reposUsed: claimed.selectedRepos,
+        activityLog: logbook.activity_log,
+        lessonLearned: logbook.lesson_learned,
+        obstacles: logbook.obstacles,
+        monevAttendanceId: res.attendanceId,
+        isDryRun: res.dryRun,
+      });
+
+      await editTelegramMessage(
+        cb.chatId,
+        cb.messageId,
+        res.dryRun
+          ? `🧪 <b>Simulasi Kirim Berhasil (Dry-Run)!</b>\nTanggal: ${claimed.targetDate}\nValidasi payload 100-5000 karakter lolos.\n<i>Tidak ada request POST yang dikirim ke MagangHub hari ini.</i>`
+          : `✅ <b>Absensi MagangHub Berhasil Terkirim!</b>\nTanggal: ${claimed.targetDate}\nID Kehadiran: <code>${res.attendanceId ?? "-"}</code>`,
+        undefined,
+        deps.transport,
+      );
+    } catch (err) {
+      await deps.stateStore.updateState(claimed.id, {
+        step: "PENDING_APPROVAL",
+      });
+      await sendTelegramMessage(
+        cb.chatId,
+        `❌ Gagal mengirim ke MagangHub: ${escapeTelegramHtml(err instanceof Error ? err.message : "unknown")}`,
+        undefined,
+        deps.transport,
+      );
+    }
+    return;
+  }
+
+  await answerTelegramCallback(cb.callbackQueryId, undefined, false, deps.transport);
+}

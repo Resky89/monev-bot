@@ -1,0 +1,194 @@
+import { GoogleGenAI, Type } from "@google/genai";
+import { z } from "zod";
+import {
+  BOT_TARGET_MIN_CHARS,
+  validatePresentLogbookDraft,
+} from "@/domain/logbook-rules";
+import type {
+  AttendanceMode,
+  GeneratedLogbookDraft,
+  MonevDailyLogRecord,
+  RepoDailyCommitGroup,
+} from "@/domain/types";
+
+const geminiLogbookSchema = z.object({
+  activity_log: z.string().min(BOT_TARGET_MIN_CHARS).max(4500),
+  lesson_learned: z.string().min(BOT_TARGET_MIN_CHARS).max(4500),
+  obstacles: z.string().min(BOT_TARGET_MIN_CHARS).max(4500),
+});
+
+export interface GenerateLogbookParams {
+  mode: Exclude<AttendanceMode, "ON_LEAVE">;
+  dateStr: string;
+  commits: RepoDailyCommitGroup[];
+  extraNotes?: string | null;
+  revisionInstruction?: string | null;
+  previousDraft?: GeneratedLogbookDraft | null;
+  recentLogs?: MonevDailyLogRecord[];
+}
+
+export interface GenAiClientLike {
+  models: {
+    generateContent: (args: {
+      model: string;
+      contents: string;
+      config?: Record<string, unknown>;
+    }) => Promise<{ text?: string }>;
+  };
+}
+
+function buildSystemInstruction(): string {
+  return [
+    "Kamu adalah asisten pribadi mahasiswa magang IT/Software Engineer di RS Azra Bogor untuk mengisi logbook harian MagangHub Kemnaker.",
+    "Tugasmu menulis 3 kolom logbook dalam Bahasa Indonesia yang NATURAL, SANTAI TAPI SOPAN, dan TERLIHAT SEPERTI TULISAN MANUSIA ASLI (bukan gaya laporan AI yang kaku).",
+    "",
+    "ATURAN WAJIB:",
+    "1. Panjang SETIAP kolom (activity_log, lesson_learned, obstacles) WAJIB antara 150 sampai 380 karakter (harus > 110 karakter).",
+    "2. Sebutkan nama proyek/repo secara wajar bila ada commit (misalnya: 'pada aplikasi website-azra', 'di repo MobileAppDokterAzra'), tetapi JANGAN pernah menulis hash commit, path/ekstensi file mentah (.php, .ts, .blade.php), atau daftar bullet kaku.",
+    "3. Hindari frasa klise AI seperti 'Secara keseluruhan', 'Hal ini memberikan wawasan mendalam', 'Dengan demikian', 'Selain itu, saya juga berhasil mengimplementasikan secara komprehensif'.",
+    "4. Gunakan sudut pandang orang pertama ('Hari ini saya...', 'Dari pengerjaan hari ini saya belajar...', 'Sempat ada sedikit kendala waktu...').",
+    "5. Jika kendala tidak ada yang berat, ceritakan secara natural penyesuaian teknis atau pengecekan ulang yang perlu ketelitian ekstra (tetap >= 140 karakter).",
+  ].join("\n");
+}
+
+function buildPrompt(params: GenerateLogbookParams): string {
+  const sections: string[] = [
+    `Tanggal laporan: ${params.dateStr}`,
+    `Mode input: ${params.mode}`,
+  ];
+
+  const nonEmptyGroups = params.commits.filter((g) => g.commits.length > 0);
+  if (
+    (params.mode === "COMMIT_ONLY" || params.mode === "COMMIT_PLUS_EXTRA") &&
+    nonEmptyGroups.length > 0
+  ) {
+    sections.push("\n--- AKTIVITAS COMMIT GIT HARI INI ---");
+    for (const group of nonEmptyGroups) {
+      sections.push(
+        `Repo: ${group.repoAlias} (${group.repoFullName}) | Branch: ${group.branchesTouched.join(", ")}`,
+      );
+      for (const c of group.commits) {
+        const areas =
+          c.changedAreas.length > 0
+            ? ` [area: ${c.changedAreas.join(", ")}]`
+            : "";
+        sections.push(`- (${c.committedAtWib}) ${c.message}${areas}`);
+      }
+    }
+  }
+
+  if (params.extraNotes?.trim()) {
+    sections.push(
+      params.mode === "MANUAL_ONLY"
+        ? `\n--- KEGIATAN HARI INI (TANPA COMMIT) ---\n${params.extraNotes.trim()}`
+        : `\n--- KEGIATAN TAMBAHAN DI LUAR COMMIT ---\n${params.extraNotes.trim()}`,
+    );
+  }
+
+  if (params.recentLogs && params.recentLogs.length > 0) {
+    sections.push("\n--- CONTOH GAYA BAHASA LOGBOOK SEBELUMNYA (JANGAN DISALIN PERSIS) ---");
+    for (const log of params.recentLogs.slice(0, 2)) {
+      sections.push(`[${log.date}] Uraian: ${log.activity_log.slice(0, 220)}`);
+    }
+  }
+
+  if (params.previousDraft && params.revisionInstruction?.trim()) {
+    sections.push("\n--- DRAF SEBELUMNYA ---");
+    sections.push(`activity_log: ${params.previousDraft.activity_log}`);
+    sections.push(`lesson_learned: ${params.previousDraft.lesson_learned}`);
+    sections.push(`obstacles: ${params.previousDraft.obstacles}`);
+    sections.push(
+      `\n--- INSTRUKSI REVISI USER ---\n${params.revisionInstruction.trim()}`,
+    );
+  }
+
+  sections.push(
+    "\nKembalikan JSON valid dengan field: activity_log, lesson_learned, obstacles. Pastikan masing-masing minimal 140 karakter.",
+  );
+
+  return sections.join("\n");
+}
+
+export async function generateNaturalLogbookDraft(
+  params: GenerateLogbookParams,
+  aiClient?: GenAiClientLike,
+): Promise<GeneratedLogbookDraft> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!aiClient && !apiKey) {
+    throw new Error("GEMINI_API_KEY belum diatur di environment variables.");
+  }
+
+  const ai: GenAiClientLike =
+    aiClient ?? (new GoogleGenAI({ apiKey }) as unknown as GenAiClientLike);
+  const model = process.env.GEMINI_MODEL?.trim() || "gemini-3-flash-preview";
+
+  let prompt = buildPrompt(params);
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const response = await ai.models.generateContent({
+      model,
+      contents: prompt,
+      config: {
+        systemInstruction: buildSystemInstruction(),
+        responseMimeType: "application/json",
+        responseJsonSchema: {
+          type: Type.OBJECT,
+          properties: {
+            activity_log: {
+              type: Type.STRING,
+              description:
+                "Uraian aktivitas hari ini dalam 2-3 kalimat natural, minimal 140 karakter.",
+            },
+            lesson_learned: {
+              type: Type.STRING,
+              description:
+                "Pembelajaran yang diperoleh hari ini dalam 2 kalimat natural, minimal 140 karakter.",
+            },
+            obstacles: {
+              type: Type.STRING,
+              description:
+                "Kendala atau tantangan teknis hari ini dan penanganannya, minimal 140 karakter.",
+            },
+          },
+          required: ["activity_log", "lesson_learned", "obstacles"],
+        },
+      },
+    });
+
+    const rawText = response.text?.trim();
+    if (!rawText) {
+      throw new Error("Gemini AI mengembalikan respons kosong.");
+    }
+
+    const parsedJson = JSON.parse(rawText) as unknown;
+    const validated = geminiLogbookSchema.safeParse(parsedJson);
+
+    if (validated.success) {
+      return {
+        activity_log: validated.data.activity_log.trim(),
+        lesson_learned: validated.data.lesson_learned.trim(),
+        obstacles: validated.data.obstacles.trim(),
+      };
+    }
+
+    // Jika attempt 1 masih ada field < 105 karakter, minta self-correction
+    if (attempt === 1) {
+      const candidate = parsedJson as Partial<GeneratedLogbookDraft>;
+      const check = validatePresentLogbookDraft(
+        {
+          activity_log: candidate.activity_log ?? "",
+          lesson_learned: candidate.lesson_learned ?? "",
+          obstacles: candidate.obstacles ?? "",
+        },
+        BOT_TARGET_MIN_CHARS,
+      );
+      prompt += `\n\nPERBAIKAN WAJIB: Draf sebelumnya gagal validasi panjang karakter: ${check.errors.join(" ")}. Perpanjang kolom yang kurang menjadi 160-320 karakter dengan tetap natural.`;
+    } else {
+      throw new Error(
+        "Gagal menghasilkan draf logbook >= 105 karakter setelah 2 percobaan.",
+      );
+    }
+  }
+
+  throw new Error("Gagal menghasilkan draf logbook.");
+}
