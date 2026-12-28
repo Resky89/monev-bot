@@ -5,6 +5,7 @@ import {
   validatePresentLogbookDraft,
 } from "@/domain/logbook-rules";
 import type {
+  AntigravityDailyNote,
   AttendanceMode,
   GeneratedLogbookDraft,
   MonevDailyLogRecord,
@@ -21,6 +22,7 @@ export interface GenerateLogbookParams {
   mode: Exclude<AttendanceMode, "ON_LEAVE">;
   dateStr: string;
   commits: RepoDailyCommitGroup[];
+  antigravityNotes?: AntigravityDailyNote[];
   extraNotes?: string | null;
   revisionInstruction?: string | null;
   previousDraft?: GeneratedLogbookDraft | null;
@@ -50,6 +52,7 @@ function buildSystemInstruction(): string {
     "5. Jika kendala tidak ada yang berat, ceritakan secara natural penyesuaian teknis atau pengecekan ulang yang perlu ketelitian ekstra (tetap >= 140 karakter).",
     "6. URUTAN KRONOLOGIS WAJIB: Ceritakan urutan pekerjaan pada activity_log secara berurutan dari commit paling awal hingga paling akhir sesuai jam/waktu commit, jangan dibalik atau diacak.",
     "7. LARANGAN KATA WAKTU SPESIFIK: DILARANG menggunakan kata keterangan waktu seperti 'pagi ini', 'siang ini', 'sore ini', 'malam ini', 'tadi pagi', 'tadi siang', 'tadi sore', atau jam spesifik. Gunakan HANYA kata 'Hari ini' serta kata sambung urutan seperti 'lalu', 'kemudian', atau 'setelah itu'.",
+    "8. KONTEKS AKTIVITAS KERJA: Jika terdapat konteks dari catatan sesi kerja/percakapan, ceritakan sebagai pekerjaan nyata yang dilakukan hari ini tanpa menyebut kata 'AI', 'bot', 'Antigravity', atau 'percakapan'.",
   ].join("\n");
 }
 
@@ -59,40 +62,56 @@ function buildPrompt(params: GenerateLogbookParams): string {
     `Mode input: ${params.mode}`,
   ];
 
+  const timelineEntries: Array<{ timeMs: number; line: string }> = [];
+
   const nonEmptyGroups = params.commits.filter((g) => g.commits.length > 0);
   if (
     (params.mode === "COMMIT_ONLY" || params.mode === "COMMIT_PLUS_EXTRA") &&
     nonEmptyGroups.length > 0
   ) {
-    const timeline = nonEmptyGroups
-      .flatMap((group) =>
-        group.commits.map((c) => ({
-          repoAlias: group.repoAlias,
-          repoFullName: group.repoFullName,
-          commit: c,
-        })),
-      )
-      .sort(
-        (a, b) =>
-          new Date(a.commit.committedAtIso).getTime() -
-          new Date(b.commit.committedAtIso).getTime(),
-      );
+    for (const group of nonEmptyGroups) {
+      for (const c of group.commits) {
+        const areas =
+          c.changedAreas.length > 0
+            ? ` [area: ${c.changedAreas.join(", ")}]`
+            : "";
+        const branches =
+          c.branches.length > 0 ? ` [branch: ${c.branches.join(", ")}]` : "";
+        timelineEntries.push({
+          timeMs: new Date(c.committedAtIso).getTime(),
+          line: `- (${c.committedAtWib}) [COMMIT ${group.repoAlias}${branches}] ${c.message}${areas}`,
+        });
+      }
+    }
+  }
 
+  const activeNotes = (params.antigravityNotes ?? []).filter(
+    (n) => !n.isExcluded && n.activities.length > 0,
+  );
+  if (
+    (params.mode === "COMMIT_PLUS_EXTRA" || params.mode === "MANUAL_ONLY") &&
+    activeNotes.length > 0
+  ) {
+    for (const note of activeNotes) {
+      for (const act of note.activities) {
+        const resultHint = act.assistantSummary
+          ? ` -> hasil: ${act.assistantSummary.slice(0, 180)}`
+          : "";
+        timelineEntries.push({
+          timeMs: new Date(act.timeIso).getTime(),
+          line: `- (${act.timeWib}) [AKTIVITAS ${note.projectTag}] ${act.userSummary}${resultHint}`,
+        });
+      }
+    }
+  }
+
+  if (timelineEntries.length > 0) {
+    timelineEntries.sort((a, b) => a.timeMs - b.timeMs);
     sections.push(
-      "\n--- URUTAN KRONOLOGIS COMMIT GIT HARI INI (DARI PALING AWAL KE PALING AKHIR) ---",
+      "\n--- URUTAN KRONOLOGIS PEKERJAAN HARI INI (DARI PALING AWAL KE PALING AKHIR) ---",
     );
-    for (const item of timeline) {
-      const areas =
-        item.commit.changedAreas.length > 0
-          ? ` [area: ${item.commit.changedAreas.join(", ")}]`
-          : "";
-      const branches =
-        item.commit.branches.length > 0
-          ? ` [branch: ${item.commit.branches.join(", ")}]`
-          : "";
-      sections.push(
-        `- (${item.commit.committedAtWib}) [${item.repoAlias}${branches}] ${item.commit.message}${areas}`,
-      );
+    for (const item of timelineEntries) {
+      sections.push(item.line);
     }
   }
 

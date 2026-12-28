@@ -10,7 +10,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:monev-readonly": "tsx --env-file=.env scripts/verify-monev-readonly.ts",
-    "sync:session": "tsx --env-file=.env scripts/sync-session-local.ts"
+    "sync:session": "tsx --env-file=.env scripts/sync-session-local.ts",
+    "antigravity:sync": "tsx --env-file=.env scripts/sync-antigravity.ts",
+    "antigravity:sync:dry": "tsx --env-file=.env scripts/sync-antigravity.ts --dry-run",
+    "antigravity:install-task": "powershell -ExecutionPolicy Bypass -File scripts/install-antigravity-sync-task.ps1",
+    "antigravity:uninstall-task": "powershell -ExecutionPolicy Bypass -File scripts/install-antigravity-sync-task.ps1 -Uninstall"
   },
   "dependencies": {
     "@google/genai": "^1.30.0",

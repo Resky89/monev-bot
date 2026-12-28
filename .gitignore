@@ -8,5 +8,7 @@ out/
 *.tsbuildinfo
 next-env.d.ts
 coverage/
+.antigravity-sync-cursor.json
+scripts/run-antigravity-sync-hidden.vbs
 
 .vercel

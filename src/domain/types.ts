@@ -42,6 +42,26 @@ export interface RepoDailyCommitGroup {
   error?: string;
 }
 
+export interface AntigravityActivityItem {
+  timeIso: string;
+  timeWib: string;
+  userSummary: string;
+  assistantSummary: string;
+}
+
+export interface AntigravityDailyNote {
+  id: string;
+  date: string;
+  conversationId: string;
+  projectTag: string;
+  title: string;
+  activities: AntigravityActivityItem[];
+  turnCount: number;
+  isExcluded: boolean;
+  lastMessageAt: string;
+  syncedAt: string;
+}
+
 export interface GeneratedLogbookDraft {
   activity_log: string;
   lesson_learned: string;

@@ -2,12 +2,17 @@ import { parseOAuthCallbackUrl, parseSessionOrCurlInput } from "@/domain/curl-se
 import { formatIndonesianDate, getJakartaDateParts } from "@/domain/jakarta-time";
 import { validateLeaveDraft } from "@/domain/logbook-rules";
 import type {
+  AntigravityDailyNote,
   AttendanceMode,
   MonevDailyLogRecord,
   MonevHomeStatus,
   RepoDailyCommitGroup,
   TrackedRepo,
 } from "@/domain/types";
+import {
+  listAntigravityNotesByDate,
+  toggleAntigravityNoteExcluded,
+} from "@/lib/antigravity/notes-store";
 import { generateNaturalLogbookDraft } from "@/lib/gemini/logbook-generator";
 import {
   fetchTodayCommitsAcrossRepos,
@@ -43,6 +48,7 @@ import {
 } from "./client";
 import {
   formatAbsenLauncherMessage,
+  formatAntigravityChatsMessage,
   formatCommitsSummary,
   formatHelpMessage,
   formatPreviewMessage,
@@ -92,6 +98,11 @@ export interface BotDependencies {
     isDryRun: boolean;
   }) => Promise<void>;
   hasLocalSubmitted?: (dateStr: string) => Promise<boolean>;
+  listAntigravityNotes?: (dateStr: string) => Promise<AntigravityDailyNote[]>;
+  toggleAntigravityNote?: (
+    id: string,
+    isExcluded: boolean,
+  ) => Promise<AntigravityDailyNote | null>;
 }
 
 export function createDefaultBotDependencies(): BotDependencies {
@@ -146,7 +157,21 @@ export function createDefaultBotDependencies(): BotDependencies {
       } | null;
       return Boolean(row?.submitted_at) && row?.is_dry_run === false;
     },
+    listAntigravityNotes: listAntigravityNotesByDate,
+    toggleAntigravityNote: toggleAntigravityNoteExcluded,
   };
+}
+
+async function safeListAntigravityNotes(
+  deps: BotDependencies,
+  dateStr: string,
+): Promise<AntigravityDailyNote[]> {
+  if (!deps.listAntigravityNotes) return [];
+  try {
+    return await deps.listAntigravityNotes(dateStr);
+  } catch {
+    return [];
+  }
 }
 
 async function isAlreadyAttendedToday(
@@ -460,6 +485,22 @@ export async function handleTelegramMessage(
       return;
     }
 
+    if (cmd === "/chats") {
+      await sendTelegramTyping(msg.chatId, deps.transport);
+      const notes = await safeListAntigravityNotes(deps, todayWib);
+      const { text: chatsText, replyMarkup } = formatAntigravityChatsMessage(
+        todayWib,
+        notes,
+      );
+      await sendTelegramMessage(
+        msg.chatId,
+        chatsText,
+        replyMarkup.inline_keyboard.length > 0 ? replyMarkup : undefined,
+        deps.transport,
+      );
+      return;
+    }
+
     if (cmd === "/absen") {
       await sendTelegramTyping(msg.chatId, deps.transport);
       const homeStatus = await safeGetHomeStatus(deps);
@@ -475,12 +516,16 @@ export async function handleTelegramMessage(
         return;
       }
 
-      const repos = await deps.listRepos();
+      const [repos, antigravityNotes] = await Promise.all([
+        deps.listRepos(),
+        safeListAntigravityNotes(deps, dateStr),
+      ]);
       const groups = await deps.fetchCommits(repos, dateStr);
       const { text: launcherText, replyMarkup } = formatAbsenLauncherMessage({
         homeStatus,
         dateStr,
         groups,
+        antigravityNotes,
         dryRun: deps.monevClient.isDryRun,
       });
       await sendTelegramMessage(
@@ -641,7 +686,10 @@ export async function handleTelegramMessage(
     activeState.step === "AWAITING_MANUAL_NOTES"
   ) {
     await sendTelegramTyping(msg.chatId, deps.transport);
-    const recentLogs = await safeGetRecentLogs(deps, activeState.targetDate);
+    const [recentLogs, antigravityNotes] = await Promise.all([
+      safeGetRecentLogs(deps, activeState.targetDate),
+      safeListAntigravityNotes(deps, activeState.targetDate),
+    ]);
     const mode =
       activeState.step === "AWAITING_MANUAL_NOTES"
         ? "MANUAL_ONLY"
@@ -651,6 +699,7 @@ export async function handleTelegramMessage(
       mode,
       dateStr: activeState.targetDate,
       commits: activeState.commitsSnapshot,
+      antigravityNotes,
       extraNotes: text,
       recentLogs,
     });
@@ -802,6 +851,102 @@ export async function handleTelegramCallback(
     return;
   }
 
+  // 1b. Toggle sertakan/kecualikan percakapan Antigravity
+  if (action === "chattog" && parts[1]) {
+    const noteId = parts[1];
+    const dateStr = parts[2] || getJakartaDateParts().dateStr;
+    const notes = await safeListAntigravityNotes(deps, dateStr);
+    const target = notes.find((n) => n.id === noteId);
+    if (!target || !deps.toggleAntigravityNote) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Percakapan tidak ditemukan.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+
+    await deps.toggleAntigravityNote(target.id, !target.isExcluded);
+    const updatedNotes = await safeListAntigravityNotes(deps, dateStr);
+    const { text, replyMarkup } = formatAntigravityChatsMessage(
+      dateStr,
+      updatedNotes,
+    );
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      target.isExcluded ? "Disertakan ke absensi" : "Dikecualikan dari absensi",
+      false,
+      deps.transport,
+    );
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
+  // 1c. Langsung generate preview dari riwayat Antigravity (1-klik untuk Mode 2 & Mode 3)
+  if (action === "aguse" && parts[1]) {
+    const state = await deps.stateStore.getById(parts[1]);
+    if (!state) {
+      await answerTelegramCallback(
+        cb.callbackQueryId,
+        "Sesi sudah berakhir.",
+        false,
+        deps.transport,
+      );
+      return;
+    }
+
+    await answerTelegramCallback(
+      cb.callbackQueryId,
+      "Menyusun dari riwayat Antigravity...",
+      false,
+      deps.transport,
+    );
+
+    const [recentLogs, antigravityNotes] = await Promise.all([
+      safeGetRecentLogs(deps, state.targetDate),
+      safeListAntigravityNotes(deps, state.targetDate),
+    ]);
+    const mode =
+      state.mode === "COMMIT_PLUS_EXTRA" ? "COMMIT_PLUS_EXTRA" : "MANUAL_ONLY";
+
+    const draft = await deps.generateDraft({
+      mode,
+      dateStr: state.targetDate,
+      commits: state.commitsSnapshot,
+      antigravityNotes,
+      recentLogs,
+    });
+
+    await deps.stateStore.updateState(state.id, {
+      step: "PENDING_APPROVAL",
+      draftPayload: { logbook: draft },
+    });
+
+    const { text, replyMarkup } = formatPreviewMessage({
+      stateId: state.id,
+      dateStr: state.targetDate,
+      mode,
+      draft,
+      reposUsed: state.selectedRepos,
+      dryRun: deps.monevClient.isDryRun,
+    });
+    await editTelegramMessage(
+      cb.chatId,
+      cb.messageId,
+      text,
+      replyMarkup,
+      deps.transport,
+    );
+    return;
+  }
+
   // 2. Pilih salah satu dari 3 mode absensi
   if (action === "mode" && parts[1]) {
     const mode = parts[1] as Exclude<AttendanceMode, "ON_LEAVE">;
@@ -886,7 +1031,7 @@ export async function handleTelegramCallback(
     }
 
     if (mode === "COMMIT_PLUS_EXTRA") {
-      await deps.stateStore.createState({
+      const state = await deps.stateStore.createState({
         chatId: cb.chatId,
         step: "AWAITING_EXTRA_NOTES",
         mode: "COMMIT_PLUS_EXTRA",
@@ -894,17 +1039,34 @@ export async function handleTelegramCallback(
         selectedRepos: reposWithCommits,
         commitsSnapshot: groups,
       });
+      const activeNotes = (
+        await safeListAntigravityNotes(deps, dateStr)
+      ).filter((n) => !n.isExcluded);
+
       await sendTelegramMessage(
         cb.chatId,
-        "Baik! Ketik <b>kegiatan tambahan di luar commit</b> hari ini (misal: <i>diskusi revisi UI dengan manajer dan testing tampilan mobile</i>):",
-        undefined,
+        activeNotes.length > 0
+          ? `Baik! Terdeteksi <b>${activeNotes.length} sesi Antigravity</b> hari ini.\nKetik kegiatan tambahan lainnya, atau tekan tombol di bawah untuk langsung menggabungkan <b>Commit + Riwayat Antigravity</b>:`
+          : "Baik! Ketik <b>kegiatan tambahan di luar commit</b> hari ini (misal: <i>diskusi revisi UI dengan manajer dan testing tampilan mobile</i>):",
+        activeNotes.length > 0
+          ? {
+              inline_keyboard: [
+                [
+                  {
+                    text: "⚡ Langsung Pakai Commit + Riwayat Antigravity",
+                    callback_data: `aguse:${state.id}`,
+                  },
+                ],
+              ],
+            }
+          : undefined,
         deps.transport,
       );
       return;
     }
 
     if (mode === "MANUAL_ONLY") {
-      await deps.stateStore.createState({
+      const state = await deps.stateStore.createState({
         chatId: cb.chatId,
         step: "AWAITING_MANUAL_NOTES",
         mode: "MANUAL_ONLY",
@@ -912,10 +1074,27 @@ export async function handleTelegramCallback(
         selectedRepos: [],
         commitsSnapshot: [],
       });
+      const activeNotes = (
+        await safeListAntigravityNotes(deps, dateStr)
+      ).filter((n) => !n.isExcluded);
+
       await sendTelegramMessage(
         cb.chatId,
-        "Baik! Ketik <b>kegiatan Anda hari ini (tanpa commit)</b> (misal: <i>melanjutkan desain kiosk lobi RS Azra di FigCraft dan merapikan komponen header</i>):",
-        undefined,
+        activeNotes.length > 0
+          ? `Baik! Terdeteksi <b>${activeNotes.length} sesi Antigravity</b> hari ini.\nTekan tombol di bawah untuk <b>auto-generate dari Riwayat Antigravity</b>, atau ketik manual kegiatan Anda hari ini:`
+          : "Baik! Ketik <b>kegiatan Anda hari ini (tanpa commit)</b> (misal: <i>melanjutkan desain kiosk lobi RS Azra di FigCraft dan merapikan komponen header</i>):",
+        activeNotes.length > 0
+          ? {
+              inline_keyboard: [
+                [
+                  {
+                    text: "⚡ Auto dari Riwayat Antigravity",
+                    callback_data: `aguse:${state.id}`,
+                  },
+                ],
+              ],
+            }
+          : undefined,
         deps.transport,
       );
       return;

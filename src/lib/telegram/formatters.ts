@@ -1,5 +1,6 @@
 import { formatIndonesianDate } from "@/domain/jakarta-time";
 import type {
+  AntigravityDailyNote,
   AttendanceMode,
   GeneratedLogbookDraft,
   MonevHomeStatus,
@@ -15,6 +16,7 @@ import {
 export const MONEV_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "absen", description: "Mulai absensi (3 mode + preview sebelum kirim)" },
   { command: "commits", description: "Lihat commit hari ini di semua branch & repo" },
+  { command: "chats", description: "Lihat & pilih riwayat percakapan Antigravity hari ini" },
   { command: "status", description: "Cek status absen hari ini & sesi MagangHub" },
   { command: "repo", description: "Lihat, tambah, aktif/nonaktif, atau hapus repo" },
   { command: "login", description: "Login / perbarui sesi otomatis ke MagangHub" },
@@ -98,6 +100,7 @@ export function formatAbsenLauncherMessage(params: {
   homeStatus: MonevHomeStatus | null;
   dateStr: string;
   groups: RepoDailyCommitGroup[];
+  antigravityNotes?: AntigravityDailyNote[];
   dryRun: boolean;
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const statusBadge = params.homeStatus
@@ -112,14 +115,32 @@ export function formatAbsenLauncherMessage(params: {
     ? "\n<i>Mode Keamanan: DRY-RUN AKTIF (tidak akan mengirim absen asli).</i>"
     : "";
 
+  const activeNotes = (params.antigravityNotes ?? []).filter(
+    (n) => !n.isExcluded,
+  );
+  const antigravitySection =
+    activeNotes.length > 0
+      ? [
+          "",
+          `<b>Aktivitas Antigravity Tersinkron (${activeNotes.length} sesi):</b>`,
+          ...activeNotes.map(
+            (n) =>
+              `  • <code>${escapeTelegramHtml(n.projectTag)}</code> — ${escapeTelegramHtml(n.title.slice(0, 70))} (${n.turnCount} turn)`,
+          ),
+        ].join("\n")
+      : "";
+
   const text = [
     `<b>Absensi MagangHub — ${escapeTelegramHtml(formatIndonesianDate(params.dateStr))}</b>`,
     `Status Server: <b>${statusBadge}</b>${dryRunNote}`,
     "",
     formatCommitsSummary(params.dateStr, params.groups),
+    antigravitySection,
     "",
     "Pilih metode penyusunan laporan hari ini:",
-  ].join("\n");
+  ]
+    .filter((s) => s !== "")
+    .join("\n");
 
   return {
     text,
@@ -233,6 +254,45 @@ export function formatRepoListMessage(repos: TrackedRepo[]): {
     {
       text: `${r.isActive ? "Nonaktifkan" : "Aktifkan"} ${r.alias}`,
       callback_data: `repotog:${r.id}`,
+    },
+  ]);
+
+  return {
+    text: lines.join("\n"),
+    replyMarkup: { inline_keyboard: buttons },
+  };
+}
+
+export function formatAntigravityChatsMessage(
+  dateStr: string,
+  notes: AntigravityDailyNote[],
+): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  if (notes.length === 0) {
+    return {
+      text: [
+        `<b>Riwayat Antigravity (${escapeTelegramHtml(formatIndonesianDate(dateStr))})</b>`,
+        "",
+        "Belum ada percakapan yang tersinkron untuk hari ini.",
+        "<i>Jalankan <code>npm run antigravity:sync</code> di laptop atau tunggu auto-sync 30 menit.</i>",
+      ].join("\n"),
+      replyMarkup: { inline_keyboard: [] },
+    };
+  }
+
+  const lines = [
+    `<b>Riwayat Antigravity (${escapeTelegramHtml(formatIndonesianDate(dateStr))})</b>`,
+    "Percakapan berstatus 🟢 akan otomatis disertakan pada Mode 2 &amp; Mode 3.",
+    "",
+    ...notes.map(
+      (n, idx) =>
+        `${idx + 1}. ${n.isExcluded ? "⚪" : "🟢"} <b>${escapeTelegramHtml(n.projectTag)}</b> (${n.turnCount} turn)\n   <i>${escapeTelegramHtml(n.title.slice(0, 80))}</i>`,
+    ),
+  ];
+
+  const buttons = notes.map((n) => [
+    {
+      text: `${n.isExcluded ? "Sertakan" : "Kecualikan"}: ${n.projectTag} (${n.title.slice(0, 22)})`,
+      callback_data: `chattog:${n.id}:${dateStr}`,
     },
   ]);
 
