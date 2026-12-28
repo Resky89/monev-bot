@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:monev-readonly": "tsx scripts/verify-monev-readonly.ts"
+    "test:monev-readonly": "tsx --env-file=.env scripts/verify-monev-readonly.ts",
+    "sync:session": "tsx --env-file=.env scripts/sync-session-local.ts"
   },
   "dependencies": {
     "@google/genai": "^1.30.0",

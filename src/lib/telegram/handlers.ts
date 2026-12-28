@@ -1034,7 +1034,15 @@ export async function handleTelegramCallback(
         throw new Error("Draft logbook tidak ditemukan.");
       }
 
-      const session = await deps.sessionStore.getSession();
+      let session = await deps.sessionStore.getSession();
+      if (session.defaultLatitude == null || session.defaultLongitude == null) {
+        try {
+          await deps.monevClient.getParticipantProfile();
+          session = await deps.sessionStore.getSession();
+        } catch {
+          // Lanjutkan jika profil gagal dimuat; latitude/longitude bersifat opsional di endpoint
+        }
+      }
       const res = await deps.monevClient.submitPresentWithDailyLog({
         date: claimed.targetDate,
         activity_log: logbook.activity_log,
