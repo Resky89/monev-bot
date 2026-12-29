@@ -1,4 +1,4 @@
-﻿param(
+param(
   [switch]$Uninstall,
   [int]$Minutes = 5
 )
