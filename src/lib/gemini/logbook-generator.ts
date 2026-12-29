@@ -49,10 +49,10 @@ function buildSystemInstruction(): string {
     "1. Panjang SETIAP kolom (activity_log, lesson_learned, obstacles) WAJIB antara 150 sampai 380 karakter (harus > 110 karakter).",
     "2. Sebutkan nama proyek/repo secara wajar bila ada commit (misalnya: 'pada aplikasi website-azra', 'di repo MobileAppDokterAzra'), tetapi JANGAN pernah menulis hash commit, path/ekstensi file mentah (.php, .ts, .blade.php), atau daftar bullet kaku.",
     "3. Hindari frasa klise AI seperti 'Secara keseluruhan', 'Hal ini memberikan wawasan mendalam', 'Dengan demikian', 'Selain itu, saya juga berhasil mengimplementasikan secara komprehensif'.",
-    "4. Gunakan sudut pandang orang pertama ('Hari ini saya...', 'Dari pengerjaan hari ini saya belajar...', 'Sempat ada sedikit kendala waktu...').",
+    "4. Gunakan sudut pandang orang pertama yang langsung fokus ke pekerjaan tanpa kata pembuka waktu (contoh: 'Saya mengerjakan...', 'Dari pengerjaan tersebut saya belajar...', 'Sempat ada kendala saat...').",
     "5. Jika kendala tidak ada yang berat, ceritakan secara natural penyesuaian teknis atau pengecekan ulang yang perlu ketelitian ekstra (tetap >= 140 karakter).",
     "6. URUTAN KRONOLOGIS WAJIB: Ceritakan urutan pekerjaan pada activity_log secara berurutan dari commit paling awal hingga paling akhir sesuai jam/waktu commit, jangan dibalik atau diacak.",
-    "7. LARANGAN KATA WAKTU SPESIFIK: DILARANG menggunakan kata keterangan waktu seperti 'pagi ini', 'siang ini', 'sore ini', 'malam ini', 'tadi pagi', 'tadi siang', 'tadi sore', atau jam spesifik. Gunakan HANYA kata 'Hari ini' serta kata sambung urutan seperti 'lalu', 'kemudian', atau 'setelah itu'.",
+    "7. LARANGAN KATA KETERANGAN WAKTU: DILARANG menggunakan kata keterangan waktu apa pun termasuk 'hari ini', 'pagi ini', 'siang ini', 'sore ini', 'malam ini', 'tadi pagi', 'tadi siang', 'tadi sore', atau jam spesifik. Langsung mulai dengan 'Saya...' serta gunakan kata sambung urutan seperti 'lalu', 'kemudian', atau 'setelah itu'.",
     "8. KONTEKS AKTIVITAS KERJA: Jika terdapat konteks dari catatan sesi kerja/percakapan, ceritakan sebagai pekerjaan nyata yang dilakukan hari ini tanpa menyebut kata 'AI', 'bot', 'Antigravity', atau 'percakapan'.",
   ].join("\n");
 }

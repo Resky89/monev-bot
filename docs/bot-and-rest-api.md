@@ -74,7 +74,7 @@ Alur utama pengisian kehadiran harian:
 
 1. Panjang setiap kolom (`activity_log`, `lesson_learned`, `obstacles`) ditargetkan **150–380 karakter** (validasi keras `>= 105` karakter + 1x *self-correction retry* jika kurang).
 2. **Urutan Kronologis**: Commit Git + aktivitas Antigravity digabungkan dalam satu timeline dari paling awal ke paling akhir.
-3. **Larangan Kata Keterangan Waktu Spesifik**: Tidak memakai *"pagi ini"*, *"siang ini"*, *"sore ini"*, *"malam ini"*, atau jam spesifik — hanya *"Hari ini"* dan kata sambung alur (*"lalu"*, *"kemudian"*, *"setelah itu"*).
+3. **Larangan Kata Keterangan Waktu**: Tidak memakai kata keterangan waktu apa pun (termasuk *"hari ini"*, *"pagi ini"*, *"siang ini"*, *"sore ini"*, *"malam ini"*, atau jam spesifik) — langsung mulai dengan *"Saya..."* dan gunakan kata sambung alur (*"lalu"*, *"kemudian"*, *"setelah itu"*).
 4. **Natural & Tanpa Istilah Meta**: Tidak mencantumkan hash commit, path/ekstensi file mentah (`.php`, `.ts`), frasa klise AI, maupun kata *"AI / bot / Antigravity / percakapan"*.
 
 ---
