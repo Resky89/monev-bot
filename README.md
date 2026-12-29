@@ -11,7 +11,7 @@ Asisten otomatisasi absensi harian peserta **MagangHub Kemnaker** (`https://mone
 2. **Manajemen Repository Dinamis (`/repo`)**
    - Tambah, aktif/nonaktifkan, atau hapus repository langsung dari chat Telegram atau REST API tanpa perlu edit kode/redeploy.
 3. **Sinkronisasi Riwayat Percakapan Antigravity ke Vercel (`/chats`, Rp0/bulan)**
-   - Worker lokal ringan di Windows (`MonevBot-AntigravitySync`, silent tiap 30 menit) membaca judul asli & aktivitas percakapan Antigravity hari ini, menyensor seluruh rahasia/token dalam 2 lapis, lalu mengirim ringkasan ke Vercel.
+   - Worker lokal ringan di Windows (`MonevBot-AntigravitySync`, silent tiap 5 menit) membaca judul asli & aktivitas percakapan Antigravity hari ini, menyensor seluruh rahasia/token dalam 2 lapis, lalu mengirim ringkasan ke Vercel.
    - Di Telegram Anda dapat mencentang (`☑️` / `⬜`) conversation mana saja yang ingin dijadikan memori AI untuk absensi hari ini.
 4. **3 Pilihan Mode Absensi + Gaya Bahasa Natural**
    - **Mode 1 (`Auto dari Commit`)**: Menyusun 3 kolom logbook otomatis dari commit hari ini.
@@ -94,11 +94,11 @@ npm.cmd run sync:session
      -d "{\"url\":\"https://<DOMAIN_VERCEL>/api/telegram/webhook\",\"secret_token\":\"<TELEGRAM_WEBHOOK_SECRET>\"}"
    ```
 3. Jalankan [supabase/migrations/002_pg_cron_reminder_schedule.sql](supabase/migrations/002_pg_cron_reminder_schedule.sql) di SQL Editor Supabase (ganti `<VERCEL_APP_URL>` & `<CRON_SECRET>`) untuk mengaktifkan reminder Senin–Sabtu `08:00–23:00 WIB`.
-4. *(Opsional)* Pasang auto-sync conversation Antigravity di Windows (tiap 30 menit, *silent* tanpa popup):
+4. *(Opsional)* Pasang auto-sync conversation Antigravity di Windows (tiap 5 menit, *silent* tanpa popup):
    ```powershell
    npm.cmd run antigravity:sync:dry     # cek hasil sanitasi dulu
    npm.cmd run antigravity:sync         # sync pertama ke Vercel
-   npm.cmd run antigravity:install-task # pasang auto-sync tiap 30 menit
+   npm.cmd run antigravity:install-task # pasang auto-sync tiap 5 menit
    ```
 
 ---
@@ -115,7 +115,7 @@ npm.cmd run sync:session
 | `npm.cmd run sync:session` | Login OAuth2 dari IP lokal & simpan sesi terenkripsi ke Supabase |
 | `npm.cmd run antigravity:sync` | Sinkronisasi riwayat conversation Antigravity hari ini ke Vercel |
 | `npm.cmd run antigravity:sync:dry` | Cek preview hasil parsing & sanitasi Antigravity tanpa upload |
-| `npm.cmd run antigravity:install-task` | Pasang Windows Task Scheduler auto-sync tiap 30 menit |
+| `npm.cmd run antigravity:install-task` | Pasang Windows Task Scheduler auto-sync tiap 5 menit |
 | `npm.cmd run antigravity:uninstall-task` | Hapus Windows Task Scheduler auto-sync |
 
 ---

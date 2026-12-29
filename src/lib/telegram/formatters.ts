@@ -525,7 +525,7 @@ export function formatAntigravityChatsMessage(
         `<b>💬 Conversations Hari Ini</b> · <i>${escapeTelegramHtml(formatIndonesianDate(dateStr))}</i>`,
         DIVIDER,
         "Belum ada percakapan Antigravity yang tersinkron untuk hari ini.",
-        "<i>Jalankan <code>npm run antigravity:sync</code> di laptop atau tunggu auto-sync 30 menit.</i>",
+        "<i>Jalankan <code>npm run antigravity:sync</code> di laptop atau tunggu auto-sync 5 menit.</i>",
       ].join("\n"),
       replyMarkup: {
         inline_keyboard: [[{ text: "🏠 Menu Utama", callback_data: "nav:menu" }]],

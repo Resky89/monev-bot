@@ -1,5 +1,6 @@
-param(
-  [switch]$Uninstall
+﻿param(
+  [switch]$Uninstall,
+  [int]$Minutes = 5
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,10 +21,10 @@ WshShell.Run "cmd.exe /c npx.cmd tsx --env-file=.env scripts/sync-antigravity.ts
 "@
 Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
 
-schtasks.exe /Create /TN $TaskName /SC MINUTE /MO 30 /TR "wscript.exe `"$VbsPath`"" /F
+schtasks.exe /Create /TN $TaskName /SC MINUTE /MO $Minutes /TR "wscript.exe `"$VbsPath`"" /F
 if ($LASTEXITCODE -ne 0) {
   Write-Error "Gagal mendaftarkan Scheduled Task '$TaskName'."
   exit 1
 }
 
-Write-Output "✅ Scheduled Task '$TaskName' aktif (auto-sync silent tiap 30 menit tanpa popup)."
+Write-Output "✅ Scheduled Task '$TaskName' aktif (auto-sync silent tiap $Minutes menit tanpa popup)."

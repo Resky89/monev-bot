@@ -11,7 +11,7 @@ Fitur ini memungkinkan bot Telegram di Vercel membaca ringkasan pekerjaan Anda d
   C:\Users\<USER>\.gemini\antigravity\brain\<uuid>\.system_generated\logs\transcript.jsonl
   C:\Users\<USER>\.gemini\antigravity\annotations\<uuid>.pbtxt  (judul asli conversation)
         │
-        ▼  scripts/sync-antigravity.ts (silent via Windows Task Scheduler tiap 30 menit)
+        ▼  scripts/sync-antigravity.ts (silent via Windows Task Scheduler tiap 5 menit)
         │  - Hanya ambil turn pada tanggal hari ini (Asia/Jakarta)
         │  - Abaikan percakapan subagent & output tool mentah (GENERIC)
         │  - Sanitasi rahasia lapis 1 (token, JWT, password, metadata)
@@ -41,7 +41,7 @@ npm.cmd run antigravity:sync
 # 3. Sinkronisasi tanggal tertentu atau paksa kirim ulang
 npx.cmd tsx --env-file=.env scripts/sync-antigravity.ts --date=2026-12-28 --force
 
-# 4. Pasang auto-sync silent tiap 30 menit di Windows Task Scheduler (tanpa perlu Admin)
+# 4. Pasang auto-sync silent tiap 5 menit di Windows Task Scheduler (tanpa perlu Admin)
 npm.cmd run antigravity:install-task
 
 # 5. Hapus auto-sync dari Windows Task Scheduler

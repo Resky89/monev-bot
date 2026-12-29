@@ -20,7 +20,7 @@ scripts/
   verify-monev-readonly.ts            # Uji koneksi live read-only (hard-block POST absensi)
   sync-session-local.ts               # Login OAuth2 1x dari IP lokal -> simpan sesi ke Supabase
   sync-antigravity.ts                 # Worker lokal incremental sync conversation -> Vercel API
-  install-antigravity-sync-task.ps1   # Installer silent Windows Scheduled Task (tiap 30 menit)
+  install-antigravity-sync-task.ps1   # Installer silent Windows Scheduled Task (tiap 5 menit)
 supabase/
   migrations/
     001_initial_monev_bot_schema.sql  # Tabel inti + atomic refresh lock RPC
