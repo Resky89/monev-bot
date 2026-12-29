@@ -38,6 +38,7 @@ export const defaultTelegramTransport: TelegramApiTransport = {
       `https://api.telegram.org/bot${token}/${method}`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(15_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       },
@@ -182,6 +183,7 @@ export async function downloadTelegramFileAsBase64(
   const token = getBotToken();
   const res = await fetch(
     `https://api.telegram.org/file/bot${token}/${fileInfo.file_path}`,
+    { signal: AbortSignal.timeout(20_000) },
   );
   if (!res.ok) {
     throw new Error(`Gagal mengunduh Voice Note Telegram (HTTP ${res.status}).`);

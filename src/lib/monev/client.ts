@@ -133,6 +133,7 @@ export class MonevClient {
       const buildId = await this.ensureBuildId(session);
       const res = await this.fetchImpl(`${this.config.apiBaseUrl}/auth/refresh`, {
         method: "POST",
+        signal: AbortSignal.timeout(15_000),
         headers: {
           Origin: this.config.appOrigin,
           Accept: "application/json",
@@ -248,6 +249,7 @@ export class MonevClient {
 
     const res = await this.fetchImpl(url.toString(), {
       method: options?.method ?? "GET",
+      signal: AbortSignal.timeout(20_000),
       headers: {
         Authorization: `Bearer ${session.accessToken}`,
         Origin: this.config.appOrigin,

@@ -1209,7 +1209,7 @@ export async function handleTelegramCallback(
 
   // 0d. Submit Revisi Logbook Mentor (PUT /api/v1/daily-logs/{id})
   if (action === "subrev" && parts[1]) {
-    const claimed = await deps.stateStore.claimForSubmit(parts[1]);
+    const claimed = await deps.stateStore.claimForSubmit(parts[1], cb.chatId);
     if (
       !claimed ||
       !claimed.draftPayload?.logbook ||
@@ -1268,7 +1268,7 @@ export async function handleTelegramCallback(
 
   // 0e. Toggle & Generate Repo Pilihan pada Mode 1 (Multi-Repo)
   if (action === "m1tog" && parts[1] && parts[2] !== undefined) {
-    const state = await deps.stateStore.getById(parts[1]);
+    const state = await deps.stateStore.getById(parts[1], cb.chatId);
     const idx = Number.parseInt(parts[2], 10);
     if (!state || state.step !== "SELECTING_REPOS") {
       await answerTelegramCallback(cb.callbackQueryId, "Sesi berakhir.", false, deps.transport);
@@ -1299,7 +1299,7 @@ export async function handleTelegramCallback(
   }
 
   if (action === "m1gen" && parts[1]) {
-    const state = await deps.stateStore.getById(parts[1]);
+    const state = await deps.stateStore.getById(parts[1], cb.chatId);
     if (!state || state.step !== "SELECTING_REPOS") {
       await answerTelegramCallback(cb.callbackQueryId, "Sesi berakhir.", false, deps.transport);
       return;
@@ -1476,7 +1476,7 @@ export async function handleTelegramCallback(
 
   // 1c. Langsung generate preview dari riwayat Antigravity (1-klik untuk Mode 2 & Mode 3)
   if (action === "aguse" && parts[1]) {
-    const state = await deps.stateStore.getById(parts[1]);
+    const state = await deps.stateStore.getById(parts[1], cb.chatId);
     if (!state) {
       await answerTelegramCallback(
         cb.callbackQueryId,
@@ -1714,7 +1714,7 @@ export async function handleTelegramCallback(
 
   // 3. Toggle tap-to-copy pada preview
   if (action === "cpy" && parts[1]) {
-    const state = await deps.stateStore.getById(parts[1]);
+    const state = await deps.stateStore.getById(parts[1], cb.chatId);
     if (!state || state.step !== "PENDING_APPROVAL" || !state.draftPayload?.logbook) {
       await answerTelegramCallback(
         cb.callbackQueryId,
@@ -1751,7 +1751,7 @@ export async function handleTelegramCallback(
 
   // 4. Minta revisi via chat
   if (action === "rev" && parts[1]) {
-    const state = await deps.stateStore.getById(parts[1]);
+    const state = await deps.stateStore.getById(parts[1], cb.chatId);
     if (!state || state.step !== "PENDING_APPROVAL") {
       await answerTelegramCallback(
         cb.callbackQueryId,
@@ -1776,7 +1776,7 @@ export async function handleTelegramCallback(
 
   // 5. Generate ulang
   if (action === "reg" && parts[1]) {
-    const state = await deps.stateStore.getById(parts[1]);
+    const state = await deps.stateStore.getById(parts[1], cb.chatId);
     if (!state || state.step !== "PENDING_APPROVAL") {
       await answerTelegramCallback(
         cb.callbackQueryId,
@@ -1837,7 +1837,7 @@ export async function handleTelegramCallback(
 
   // 7. Submit (atomic claim anti double-submit!)
   if (action === "sub" && parts[1]) {
-    const claimed = await deps.stateStore.claimForSubmit(parts[1]);
+    const claimed = await deps.stateStore.claimForSubmit(parts[1], cb.chatId);
     if (!claimed) {
       await answerTelegramCallback(
         cb.callbackQueryId,

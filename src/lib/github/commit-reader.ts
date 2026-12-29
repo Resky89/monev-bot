@@ -99,7 +99,7 @@ export async function verifyGitHubRepoAccess(params: {
 
   const res = await fetchImpl(
     `https://api.github.com/repos/${params.owner}/${params.name}`,
-    { headers: githubHeaders(token) },
+    { headers: githubHeaders(token), signal: AbortSignal.timeout(15_000) },
   );
 
   if (res.status === 404) {
@@ -192,7 +192,7 @@ export async function fetchDailyCommitsForRepo(params: {
   // 1. Ambil seluruh branch di repository (hingga 100 branch)
   const branchesRes = await fetchImpl(
     `https://api.github.com/repos/${params.repo.owner}/${params.repo.name}/branches?per_page=100`,
-    { headers },
+    { headers, signal: AbortSignal.timeout(15_000) },
   );
 
   if (!branchesRes.ok) {
@@ -221,7 +221,10 @@ export async function fetchDailyCommitsForRepo(params: {
     url.searchParams.set("until", untilIso);
     url.searchParams.set("per_page", "50");
 
-    const res = await fetchImpl(url.toString(), { headers });
+    const res = await fetchImpl(url.toString(), {
+      headers,
+      signal: AbortSignal.timeout(15_000),
+    });
     if (!res.ok) return;
 
     const list = (await res.json()) as GitHubCommitListDto[];
@@ -266,7 +269,7 @@ export async function fetchDailyCommitsForRepo(params: {
     try {
       const detailRes = await fetchImpl(
         `https://api.github.com/repos/${params.repo.owner}/${params.repo.name}/commits/${entry.dto.sha}`,
-        { headers },
+        { headers, signal: AbortSignal.timeout(15_000) },
       );
       if (detailRes.ok) {
         const detail = (await detailRes.json()) as GitHubCommitDetailDto;

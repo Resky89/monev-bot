@@ -6,6 +6,7 @@ import { generateNaturalLogbookDraft } from "@/lib/gemini/logbook-generator";
 import { fetchTodayCommitsAcrossRepos } from "@/lib/github/commit-reader";
 import { listTrackedRepos } from "@/lib/github/repo-store";
 import { MonevClient } from "@/lib/monev/client";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { SupabasePendingStateStore } from "@/lib/telegram/state-store";
 
 const previewSchema = z.object({
@@ -31,6 +32,25 @@ export async function POST(request: NextRequest) {
 
   const dateStr = parsed.data.date ?? getJakartaDateParts().dateStr;
   const { mode, repos: requestedRepos, extraNotes } = parsed.data;
+
+  // Guard sudah absen hari ini (konsisten dengan Telegram Bot)
+  const client = new MonevClient();
+  const supabase = createAdminClient();
+  const { data: localLog } = await supabase
+    .from("attendance_logs")
+    .select("submitted_at, is_dry_run")
+    .eq("date", dateStr)
+    .maybeSingle();
+  const alreadyLocal =
+    Boolean((localLog as { submitted_at?: string | null } | null)?.submitted_at) &&
+    (localLog as { is_dry_run?: boolean } | null)?.is_dry_run === false;
+  const homeStatus = await client.getTodayHomeStatus().catch(() => null);
+  if (alreadyLocal || homeStatus?.has_attendance) {
+    return NextResponse.json(
+      { error: `Anda sudah absen untuk tanggal ${dateStr}.` },
+      { status: 409 },
+    );
+  }
 
   if (
     (mode === "COMMIT_PLUS_EXTRA" || mode === "MANUAL_ONLY") &&
@@ -80,8 +100,6 @@ export async function POST(request: NextRequest) {
     userNotes: extraNotes ?? null,
     draftPayload: { logbook: draft },
   });
-
-  const client = new MonevClient();
 
   return NextResponse.json({
     ok: true,

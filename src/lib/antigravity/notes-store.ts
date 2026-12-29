@@ -132,3 +132,23 @@ export async function toggleAntigravityNoteExcluded(
 
   return data ? mapRow(data as DbAntigravityNoteRow) : null;
 }
+
+/**
+ * Hapus otomatis catatan percakapan Antigravity yang lebih lama dari retentionDays (default 30 hari)
+ * untuk menjaga privasi dan hemat kuota penyimpanan Supabase.
+ */
+export async function cleanupOldAntigravityNotes(
+  retentionDays = 30,
+): Promise<void> {
+  const supabase = createAdminClient();
+  const cutoffDate = new Date(
+    Date.now() - retentionDays * 24 * 60 * 60 * 1000,
+  )
+    .toISOString()
+    .slice(0, 10);
+
+  await supabase
+    .from("antigravity_daily_notes")
+    .delete()
+    .lt("date", cutoffDate);
+}

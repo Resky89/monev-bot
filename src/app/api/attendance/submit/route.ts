@@ -37,6 +37,24 @@ export async function POST(request: NextRequest) {
   const client = new MonevClient({ store: sessionStore });
 
   try {
+    const supabase = createAdminClient();
+    const { data: localLog } = await supabase
+      .from("attendance_logs")
+      .select("submitted_at, is_dry_run")
+      .eq("date", claimed.targetDate)
+      .maybeSingle();
+    const alreadyLocal =
+      Boolean((localLog as { submitted_at?: string | null } | null)?.submitted_at) &&
+      (localLog as { is_dry_run?: boolean } | null)?.is_dry_run === false;
+    const homeStatus = await client.getTodayHomeStatus().catch(() => null);
+    if (alreadyLocal || homeStatus?.has_attendance) {
+      await stateStore.updateState(claimed.id, { step: "CANCELLED" });
+      return NextResponse.json(
+        { error: `Anda sudah absen untuk tanggal ${claimed.targetDate}.` },
+        { status: 409 },
+      );
+    }
+
     const session = await sessionStore.getSession();
     const res = await client.submitPresentWithDailyLog({
       date: claimed.targetDate,
@@ -48,7 +66,6 @@ export async function POST(request: NextRequest) {
     });
 
     await stateStore.updateState(claimed.id, { step: "SUBMITTED" });
-    const supabase = createAdminClient();
     await supabase.from("attendance_logs").upsert(
       {
         date: claimed.targetDate,

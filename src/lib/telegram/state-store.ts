@@ -54,7 +54,7 @@ export interface PendingStateStore {
     userNotes?: string | null;
     draftPayload?: PendingDraftPayload | null;
   }): Promise<PendingStateRecord>;
-  getById(id: string): Promise<PendingStateRecord | null>;
+  getById(id: string, chatId?: string): Promise<PendingStateRecord | null>;
   getLatestActiveForChat(chatId: string): Promise<PendingStateRecord | null>;
   updateState(
     id: string,
@@ -67,7 +67,7 @@ export interface PendingStateStore {
       draftPayload: PendingDraftPayload | null;
     }>,
   ): Promise<PendingStateRecord | null>;
-  claimForSubmit(id: string): Promise<PendingStateRecord | null>;
+  claimForSubmit(id: string, chatId?: string): Promise<PendingStateRecord | null>;
 }
 
 interface DbPendingRow {
@@ -112,6 +112,15 @@ export class SupabasePendingStateStore implements PendingStateStore {
     const supabase = createAdminClient();
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
+    // Auto-cleanup state kedaluwarsa > 24 jam agar tabel tetap bersih
+    const cleanupCutoff = new Date(
+      Date.now() - 24 * 60 * 60 * 1000,
+    ).toISOString();
+    await supabase
+      .from("telegram_pending_states")
+      .delete()
+      .lt("expires_at", cleanupCutoff);
+
     const { data, error } = await supabase
       .from("telegram_pending_states")
       .insert({
@@ -135,13 +144,19 @@ export class SupabasePendingStateStore implements PendingStateStore {
     return mapRow(data as DbPendingRow);
   }
 
-  async getById(id: string): Promise<PendingStateRecord | null> {
+  async getById(
+    id: string,
+    chatId?: string,
+  ): Promise<PendingStateRecord | null> {
     const supabase = createAdminClient();
-    const { data, error } = await supabase
+    let query = supabase
       .from("telegram_pending_states")
       .select("*")
-      .eq("id", id)
-      .maybeSingle();
+      .eq("id", id);
+    if (chatId) {
+      query = query.eq("chat_id", chatId);
+    }
+    const { data, error } = await query.maybeSingle();
 
     if (error || !data) return null;
     return mapRow(data as DbPendingRow);
@@ -205,10 +220,13 @@ export class SupabasePendingStateStore implements PendingStateStore {
     return mapRow(data as DbPendingRow);
   }
 
-  async claimForSubmit(id: string): Promise<PendingStateRecord | null> {
+  async claimForSubmit(
+    id: string,
+    chatId?: string,
+  ): Promise<PendingStateRecord | null> {
     const supabase = createAdminClient();
     const nowIso = new Date().toISOString();
-    const { data, error } = await supabase
+    let query = supabase
       .from("telegram_pending_states")
       .update({
         step: "SUBMITTING",
@@ -216,9 +234,13 @@ export class SupabasePendingStateStore implements PendingStateStore {
       })
       .eq("id", id)
       .eq("step", "PENDING_APPROVAL")
-      .gt("expires_at", nowIso)
-      .select("*")
-      .maybeSingle();
+      .gt("expires_at", nowIso);
+
+    if (chatId) {
+      query = query.eq("chat_id", chatId);
+    }
+
+    const { data, error } = await query.select("*").maybeSingle();
 
     if (error || !data) return null;
     return mapRow(data as DbPendingRow);
@@ -257,8 +279,14 @@ export class InMemoryPendingStateStore implements PendingStateStore {
     return rec;
   }
 
-  async getById(id: string): Promise<PendingStateRecord | null> {
-    return this.records.get(id) ?? null;
+  async getById(
+    id: string,
+    chatId?: string,
+  ): Promise<PendingStateRecord | null> {
+    const rec = this.records.get(id) ?? null;
+    if (!rec) return null;
+    if (chatId && rec.chatId !== chatId) return null;
+    return rec;
   }
 
   async getLatestActiveForChat(
@@ -296,9 +324,13 @@ export class InMemoryPendingStateStore implements PendingStateStore {
     return next;
   }
 
-  async claimForSubmit(id: string): Promise<PendingStateRecord | null> {
+  async claimForSubmit(
+    id: string,
+    chatId?: string,
+  ): Promise<PendingStateRecord | null> {
     const existing = this.records.get(id);
     if (!existing || existing.step !== "PENDING_APPROVAL") return null;
+    if (chatId && existing.chatId !== chatId) return null;
     const claimed: PendingStateRecord = { ...existing, step: "SUBMITTING" };
     this.records.set(id, claimed);
     return claimed;

@@ -1,7 +1,10 @@
 import { connection, type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { redactSensitiveText } from "@/domain/secret-redactor";
-import { upsertAntigravityDailyNotes } from "@/lib/antigravity/notes-store";
+import {
+  cleanupOldAntigravityNotes,
+  upsertAntigravityDailyNotes,
+} from "@/lib/antigravity/notes-store";
 import { verifyApiBearer } from "@/lib/auth/api-guard";
 
 const activityItemSchema = z.object({
@@ -81,6 +84,7 @@ export async function POST(request: NextRequest) {
   });
 
   const saved = await upsertAntigravityDailyNotes(sanitizedNotes);
+  await cleanupOldAntigravityNotes(30).catch(() => {});
   return NextResponse.json({
     ok: true,
     syncedCount: saved.length,
